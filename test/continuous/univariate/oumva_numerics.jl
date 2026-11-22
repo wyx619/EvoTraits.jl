@@ -213,7 +213,7 @@ end
         end
         singular = copy(y)
         singular[2] = y[1]
-        fitted = fit_oumva(tree, singular, segments; max_iterations = 10)
+        fitted = fit_oumva(tree, singular, segments; rough = 10)
         @test !fitted.success
         @test !fitted.converged
         @test fitted.loglik == -Inf

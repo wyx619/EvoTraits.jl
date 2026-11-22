@@ -207,14 +207,14 @@ end
         @test isapprox(fit.aic, replay.aic; atol = 1e-7)
     end
     for mode in (:regime, :stationary), cov in (:fixed, :random)
-        fit = fit_ou1(tree, data[:, 1]; max_iterations = 20, root_mean_mode = mode, root_cov_mode = cov)
+        fit = fit_ou1(tree, data[:, 1]; rough = 20, root_mean_mode = mode, root_cov_mode = cov)
         @test fit.success
         replay = ou1_LL(tree, data[:, 1], fit.alpha, fit.sigma2, fit.theta;
             root_mean_mode = mode, root_cov_mode = cov, theta0 = fit.theta0)
         @test isapprox(fit.loglik, replay.loglik; atol = 1e-7)
         @test fit.nparams == 3
         @test fit.theta0 === nothing
-        oum = fit_oum(tree, data[:, 1], segments; max_iterations = 20,
+        oum = fit_oum(tree, data[:, 1], segments; rough = 20,
             root_mean_mode = mode, root_cov_mode = cov)
         @test oum.success
         replay_oum = oum_LL(tree, data[:, 1], segments, oum.alpha, oum.sigma2[1], oum.theta_regimes;

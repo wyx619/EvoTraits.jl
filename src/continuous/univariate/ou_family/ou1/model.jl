@@ -53,12 +53,20 @@ Fit the single-trait `OU1` model by maximum likelihood using the unified OU
 engine. Keyword arguments provide optimizer controls and optional trait naming.
 Root options match [`ou1_LL`](@ref). The root mean is the optimum;
 the model has three parameters: `alpha`, `sigma2`, and `theta`.
+
+For each start, `rough` limits coarse-search evaluations (default: 300) and
+`polish` limits refinement iterations (default: 60).
+`n_starts` adds random starts to the built-in candidates (default: zero).
+Set `random_seed` to reproduce the random starts.
 """
 function fit_ou1(
     tree::CompactTree,
     trait::AbstractVector{<:Real};
-    max_iterations::Integer = 300,
+    rough::Integer = 300,
+    polish::Integer = 60,
     rel_tol::Float64 = 1e-5,
+    n_starts::Integer = 0,
+    random_seed = nothing,
     root_mean_mode::Symbol = :regime,
     root_cov_mode::Symbol = :fixed,
     trait_name = nothing,
@@ -68,8 +76,11 @@ function fit_ou1(
         tree,
         trait,
         spec;
-        max_iterations = max_iterations,
+        rough = rough,
+        polish = polish,
         rel_tol = rel_tol,
+        n_starts = n_starts,
+        random_seed = random_seed,
     )
     theta = fit.bundle.theta[1]
     nparams = _ou_nparams(spec, 1)

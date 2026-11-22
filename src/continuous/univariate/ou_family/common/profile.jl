@@ -211,7 +211,8 @@ function _ou_profile_objective(context::OULikelihoodContext, work::OUMeanWorkspa
 end
 
 function _ou_profiled_fit(context::OULikelihoodContext, init::Vector{Float64};
-    max_iterations::Integer, rel_tol::Float64, method::Symbol = :TWO_STAGE)
+    rough::Integer, polish::Integer = 100, rel_tol::Float64, method::Symbol = :TWO_STAGE,
+    n_starts::Integer = 0, random_seed = nothing)
     spec, tree, cache = context.spec, context.tree, context.cache
     ncovariance = (spec.alpha_mode === :shared ? 1 : cache.nregimes) +
                   (spec.sigma_mode === :shared ? 1 : cache.nregimes)
@@ -220,13 +221,17 @@ function _ou_profiled_fit(context::OULikelihoodContext, init::Vector{Float64};
     if method in (:SBPLX_L_BFGS, :LN_SBPLX_L_BFGS, :TWO_STAGE)
         full_candidates = _ou_multistart_candidates(spec, init, cache.nregimes, tree, context.trait, cache)
         candidates = unique([p[1:ncovariance] for p in full_candidates])
+        center = first(candidates)
+        _ou_append_random_starts!(candidates, n_starts, random_seed) do rng
+            max.(center .* exp.(1.5 .* randn(rng, ncovariance)), 1e-8)
+        end
         factory = _ -> _ou_profile_objective(context, OUMeanWorkspace(context))
         result = _continuous_two_stage_multistart(objective, candidates;
-            max_iterations = max_iterations, rel_tol = rel_tol,
+            max_iterations = rough, polish_iterations = polish, rel_tol = rel_tol,
             lower_bounds = lower, objective_factory = factory)
     else
         result = _continuous_optimize_objective(objective, init[1:ncovariance];
-            method = method, max_iterations = max_iterations, rel_tol = rel_tol, lower_bounds = lower)
+            method = method, max_iterations = rough, rel_tol = rel_tol, lower_bounds = lower)
     end
     evaluation = _ou_profile_parameters(context, _continuous_result_minimizer(result), OUMeanWorkspace(context);
         diagnostics = true)

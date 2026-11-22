@@ -15,7 +15,7 @@ end
 values = Dict("A" => 1.2, "B" => 1.5, "C" => 1.1, "D" => 1.8)
 y = [values[label] for label in tree.tip_labels]
 
-fit = fit_ou1(tree, y; max_iterations = 1000)
+fit = fit_ou1(tree, y; rough = 1000)
 fit.success, fit.converged, fit.loglik, fit.aic
 nodes = estim_node_table(tree, estim_node(tree, y, fit))
 

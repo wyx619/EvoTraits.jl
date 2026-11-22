@@ -14,7 +14,7 @@
 输入为与树对齐的性状向量；regime 模型还需分支映射。固定参数似然函数如 `ou1_LL`、`oum_LL`。
 
 ```julia
-fit = fit_ou1(tree, y; max_iterations = 1000)
+fit = fit_ou1(tree, y; rough = 1000, polish = 60)
 fit.loglik, fit.aic, fit.converged
 asr = estim_node(tree, y, fit)
 ```
@@ -45,17 +45,19 @@ dY = \alpha_r (\theta_r - Y)\,dt + \sqrt{\sigma_r^2}\,dW
 
 ```julia
 oum = fit_oum(tree, y, sim;
-    max_iterations = 1000, rel_tol = 1e-6,
+    rough = 1000, polish = 100, rel_tol = 1e-6,
     root_mean_mode = :regime, root_cov_mode = :fixed)
 oumva = fit_oumva(tree, y, sim;
-    max_iterations = 2000, rel_tol = 1e-6)
+    rough = 2000, polish = 500, rel_tol = 1e-6)
 oumva.theta_regimes
 oumva.alpha_regimes
 oumva.sigma2
 oumva.regime_names
 ```
 
-`tree`、`y`、`sim` 须按 [SIMMAP 指南](simmap_zh.md)保持一致。单变量公开接口不提供多变量的 `n_starts` 或 `polish_iterations` 参数；粗搜索与精调由内部实现管理。增加 `max_iterations` 可增加搜索预算。
+`tree`、`y`、`sim` 须按 [SIMMAP 指南](simmap_zh.md)保持一致。五种单变量 OU 拟合均支持 `n_starts`，用于在内置结构化候选之外追加随机起点。默认 `n_starts=0`，仅使用内置候选；设置 `random_seed` 可复现随机起点。
+
+`rough` 控制每个起点的粗搜索函数评估上限，`polish` 控制 L-BFGS 精调迭代上限。默认预算（粗搜／精调）为 OU1 `300/60`、OUM `500/100`、OUMV 和 OUMA `600/100`、OUMVA `800/100`。
 
 ## 根均值与根协方差是两件事
 

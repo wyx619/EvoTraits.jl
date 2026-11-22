@@ -3,10 +3,15 @@ function _ou_fit(
     trait::AbstractVector{<:Real},
     spec::OUSpec;
     cache = nothing,
-    max_iterations::Integer = 400,
+    rough::Integer = 400,
+    polish::Integer = spec.model === :OU1 ? 60 : 100,
     rel_tol::Float64 = 1e-6,
+    n_starts::Integer = 0,
+    random_seed = nothing,
 )
     _validate_ou_root_mean_mode(spec.root_mean_mode)
+    rough > 0 || throw(ArgumentError("rough must be positive"))
+    polish > 0 || throw(ArgumentError("polish must be positive"))
     tr = _validate_univariate_trait_allow_missing(tree, trait)
     _validate_binary_tree(tree)
     _validate_ultrametric_tree(tree)
@@ -18,23 +23,26 @@ function _ou_fit(
         return _ou1_profiled_fit(
             tree,
             tr;
-            max_iterations = max_iterations,
+            rough = rough,
+            polish = polish,
             rel_tol = rel_tol,
             root_cov_mode = spec.root_cov_mode,
             root_mean_mode = spec.root_mean_mode,
+            n_starts = n_starts,
+            random_seed = random_seed,
         )
     end
 
     init = _ou_initial_params(spec, nregimes; tree = tree, trait = tr)
     context = _ou_prepare_context(tree, tr, spec, cache)
-    return _ou_profiled_fit(context, init; max_iterations = max_iterations, rel_tol = rel_tol)
+    return _ou_profiled_fit(context, init; rough, polish, rel_tol, n_starts, random_seed)
 end
 
 const _OU1_LOG_PARAMETER_LOWER = -500.0
 const _OU1_LOG_ALPHA_UPPER = 5.0
 const _OU1_LOG_SIGMA2_UPPER = 7.0
 
-function _ou1_profiled_candidates(trait::AbstractVector{<:Real})
+function _ou1_profiled_candidates(trait::AbstractVector{<:Real}; n_starts::Integer = 0, random_seed = nothing)
     observed = filter(!isnan, Float64.(trait))
     observed_var = max(var(observed), 1e-8)
     alpha_logs = [-8.0, -4.0, -1.0, 0.0, _OU1_LOG_ALPHA_UPPER]
@@ -46,16 +54,26 @@ function _ou1_profiled_candidates(trait::AbstractVector{<:Real})
             push!(candidates, [alpha_log, clamp(sigma_log, _OU1_LOG_PARAMETER_LOWER, _OU1_LOG_SIGMA2_UPPER)])
         end
     end
-    return candidates
+    nstructured = length(candidates)
+    return _ou_append_random_starts!(candidates, n_starts, random_seed) do rng
+        center = candidates[rand(rng, 1:nstructured)]
+        [
+            clamp(center[1] + 1.5 * randn(rng), _OU1_LOG_PARAMETER_LOWER, _OU1_LOG_ALPHA_UPPER),
+            clamp(center[2] + 1.5 * randn(rng), _OU1_LOG_PARAMETER_LOWER, _OU1_LOG_SIGMA2_UPPER),
+        ]
+    end
 end
 
 function _ou1_profiled_fit(
     tree::CompactTree,
     trait::AbstractVector{<:Real};
-    max_iterations::Integer,
+    rough::Integer,
+    polish::Integer,
     rel_tol::Float64,
     root_cov_mode::Symbol = :fixed,
     root_mean_mode::Symbol = :regime,
+    n_starts::Integer = 0,
+    random_seed = nothing,
 )
     _validate_ou_root_mean_mode(root_mean_mode)
     objective = function (par)
@@ -67,9 +85,9 @@ function _ou1_profiled_fit(
 
     result = _continuous_two_stage_multistart_serial(
         objective,
-        _ou1_profiled_candidates(trait);
-        max_iterations = max_iterations,
-        polish_iterations = 60,
+        _ou1_profiled_candidates(trait; n_starts, random_seed);
+        max_iterations = rough,
+        polish_iterations = polish,
         rel_tol = rel_tol,
         lower_bounds = [_OU1_LOG_PARAMETER_LOWER, _OU1_LOG_PARAMETER_LOWER],
     )
@@ -145,7 +163,7 @@ function _ou_fit_with_starts(
     if spec.model !== :OU1
         context = _ou_prepare_context(tree, tr, spec, cache)
         return _ou_profiled_fit(context, init;
-            max_iterations = max_iterations, rel_tol = rel_tol, method = method)
+            rough = max_iterations, rel_tol = rel_tol, method = method)
     end
     objective = function (par)
         bundle = _ou_unpack_params(spec, par, nregimes)

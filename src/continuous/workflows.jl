@@ -47,6 +47,9 @@ end
 @inline _workflow_edge_segments_spec(f::Function) = WorkflowModelSpec(fit_fn = f, context_kind = :edge_segments)
 @inline _workflow_regime_map_spec(f::Function) = WorkflowModelSpec(fit_fn = f, context_kind = :regime_map)
 
+@inline _workflow_fit_ou(f, args...; max_iterations, rough = max_iterations, kwargs...) =
+    f(args...; rough, kwargs...)
+
 function _edge_segments_to_mapped_edge(tree::CompactTree, edge_segments::Vector{Vector{SimmapSegment}})
     length(edge_segments) == tree.nedges || throw(ArgumentError("edge_segments must have $(tree.nedges) entries"))
     nregimes = maximum(seg.state for segments in edge_segments for seg in segments)
@@ -90,7 +93,7 @@ function _workflow_build_registry(multivariate::Bool)
 
     return Dict{Symbol, WorkflowModelSpec}(
         :BM1 => _workflow_basic_spec((tree, trait; kwargs...) -> fit_bm1(tree, trait; kwargs...)),
-        :OU1 => _workflow_basic_spec((tree, trait; kwargs...) -> fit_ou1(tree, trait; kwargs...)),
+        :OU1 => _workflow_basic_spec((tree, trait; kwargs...) -> _workflow_fit_ou(fit_ou1, tree, trait; kwargs...)),
         :EB => _workflow_basic_spec((tree, trait; kwargs...) -> fit_eb(tree, trait; kwargs...)),
         :EnvExp => _workflow_basic_spec((tree, trait; environment, kwargs...) ->
             fit_t_env(tree, trait, environment; model=:EnvExp, kwargs...)),
@@ -99,10 +102,10 @@ function _workflow_build_registry(multivariate::Bool)
         :BMM => _workflow_regime_map_spec((tree, trait; mapped_edge = nothing, edge_segments = nothing, kwargs...) ->
             fit_bmm(tree, trait, _resolve_mapped_edge_context(tree, mapped_edge, edge_segments); kwargs...)),
         :EBM => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> fit_ebm(tree, trait, edge_segments; kwargs...)),
-        :OUM => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> fit_oum(tree, trait, edge_segments; kwargs...)),
-        :OUMV => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> fit_oumv(tree, trait, edge_segments; kwargs...)),
-        :OUMA => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> fit_ouma(tree, trait, edge_segments; kwargs...)),
-        :OUMVA => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> fit_oumva(tree, trait, edge_segments; kwargs...)),
+        :OUM => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> _workflow_fit_ou(fit_oum, tree, trait, edge_segments; kwargs...)),
+        :OUMV => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> _workflow_fit_ou(fit_oumv, tree, trait, edge_segments; kwargs...)),
+        :OUMA => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> _workflow_fit_ou(fit_ouma, tree, trait, edge_segments; kwargs...)),
+        :OUMVA => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> _workflow_fit_ou(fit_oumva, tree, trait, edge_segments; kwargs...)),
     )
 end
 

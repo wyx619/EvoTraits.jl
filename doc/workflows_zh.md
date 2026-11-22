@@ -52,7 +52,7 @@ selected = comparison.best_fit
 candidates = [
     ContinuousModelCandidate(name = :bm, model = :BM1),
     ContinuousModelCandidate(name = :oum, model = :OUM,
-        kwargs = (max_iterations = 2000,
+        kwargs = (rough = 2000, polish = 100,
                   root_mean_mode = :regime,
                   root_cov_mode = :fixed)),
 ]
@@ -60,7 +60,7 @@ comparison = fit_compare(tree, y, candidates;
     edge_segments = sim.edge_segments)
 ```
 
-候选自己的关键词覆盖工作流公共设置。名称用于标识输出，应保持唯一。导出结果时同时保留候选定义。
+候选自己的关键词覆盖工作流公共设置。对单变量 OU 候选，工作流的 `max_iterations` 用作默认 `rough` 预算；在候选的 `kwargs` 中传入 `rough` 和 `polish` 可单独控制两个阶段。名称用于标识输出，应保持唯一。导出结果时同时保留候选定义。
 
 ## 返回结构与选择规则
 

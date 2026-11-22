@@ -9,7 +9,7 @@
     @test isfinite(ll.loglik)
     @test ll.nparams == 3
 
-    fit = fit_ou1(toy_tree, trait; max_iterations = 40)
+    fit = fit_ou1(toy_tree, trait; rough = 40)
     @test fit.success
     @test fit.model == :OU1
     @test fit.alpha > 0.0
@@ -30,7 +30,7 @@ end
     ou = ou1_LL(toy_tree, trait, 0.5, 0.3, 1.5)
     @test ou.success
     @test isfinite(ou.loglik)
-    fit = fit_ou1(toy_tree, trait; max_iterations = 40)
+    fit = fit_ou1(toy_tree, trait; rough = 40)
     @test fit.success
     @test isfinite(fit.loglik)
     asr = estim_node(toy_tree, trait, fit)
@@ -44,7 +44,7 @@ end
     big_tree = serialize_tree(read_tree(tree_path))
     trait = collect(range(0.0, 1.0; length = big_tree.ntips))
 
-    fit = fit_ou1(big_tree, trait; max_iterations = 20)
+    fit = fit_ou1(big_tree, trait; rough = 20)
     @test fit.success
     @test fit.model == :OU1
     @test fit.sigma2 > 0.0
@@ -72,7 +72,7 @@ end
     @test ll.nregimes == 2
     @test ll.nparams == 4
 
-    fit = fit_oum(toy_tree, trait, edge_segments; max_iterations = 40)
+    fit = fit_oum(toy_tree, trait, edge_segments; rough = 40)
     @test fit.success
     @test fit.model == :OUM
     @test fit.nregimes == 2
@@ -123,7 +123,7 @@ end
     )
     df = DataFrame(taxon = ["A", "B", "C", "D"], lnVD = [1.0, 1.2, 2.4, 2.7])
 
-    fit = fit_oum(toy_tree, df, simmap; max_iterations = 20)
+    fit = fit_oum(toy_tree, df, simmap; rough = 20)
     @test fit.success
     @test fit.trait_name == "lnVD"
     @test fit.regime_names == ["simple", "scalariform"]
@@ -132,15 +132,15 @@ end
     @test occursin("scalariform", shown)
 
     trait = [1.0, 1.2, 2.4, 2.7]
-    vector_fit = fit_oum(toy_tree, trait, simmap; max_iterations = 20, trait_name = "lnVD")
+    vector_fit = fit_oum(toy_tree, trait, simmap; rough = 20, trait_name = "lnVD")
     @test vector_fit.success
     @test vector_fit.trait_name == "lnVD"
     @test vector_fit.regime_names == ["simple", "scalariform"]
     @test vector_fit.loglik ≈ fit.loglik
 
     for fit_fn in (fit_oumv, fit_ouma, fit_oumva)
-        from_df = fit_fn(toy_tree, df, simmap; max_iterations = 20)
-        from_vector = fit_fn(toy_tree, trait, simmap; max_iterations = 20, trait_name = "lnVD")
+        from_df = fit_fn(toy_tree, df, simmap; rough = 20)
+        from_vector = fit_fn(toy_tree, trait, simmap; rough = 20, trait_name = "lnVD")
         @test from_df.trait_name == from_vector.trait_name == "lnVD"
         @test from_df.regime_names == from_vector.regime_names == simmap.state_labels
         @test from_df.loglik ≈ from_vector.loglik
@@ -186,7 +186,7 @@ end
     @test length(ll.theta_regimes) == 2
     @test ll.alpha > 0.0
 
-    fit = fit_oumv(toy_tree, trait, edge_segments; max_iterations = 40)
+    fit = fit_oumv(toy_tree, trait, edge_segments; rough = 40)
     @test fit.success
     @test fit.model == :OUMV
     @test fit.nregimes == 2
@@ -219,7 +219,7 @@ end
     @test isnan(ll_ouma.alpha)
     @test length(ll_ouma.sigma2) == 1
 
-    ouma_fit = fit_ouma(toy_tree, trait, edge_segments; max_iterations = 40)
+    ouma_fit = fit_ouma(toy_tree, trait, edge_segments; rough = 40)
     @test ouma_fit.success
     @test ouma_fit.model == :OUMA
     @test length(ouma_fit.alpha_regimes) == 2
@@ -234,7 +234,7 @@ end
     @test length(ll_oumva.sigma2) == 2
     @test length(ll_oumva.theta_regimes) == 2
 
-    oumva_fit = fit_oumva(toy_tree, trait, edge_segments; max_iterations = 40)
+    oumva_fit = fit_oumva(toy_tree, trait, edge_segments; rough = 40)
     @test oumva_fit.success
     @test oumva_fit.model == :OUMVA
     @test length(oumva_fit.alpha_regimes) == 2
@@ -250,9 +250,9 @@ end
         edge_segments = edge_segments,
         mapped_edge = [1.0 0.0; 1.0 0.0; 0.0 1.0; 0.0 1.0; 1.0 0.0; 0.0 1.0],
     )
-    @test fit_oumv(toy_tree, trait, simmap; max_iterations = 40).regime_names == ["blue", "red"]
-    @test fit_ouma(toy_tree, trait, simmap; max_iterations = 40).regime_names == ["blue", "red"]
-    @test fit_oumva(toy_tree, trait, simmap; max_iterations = 40).regime_names == ["blue", "red"]
+    @test fit_oumv(toy_tree, trait, simmap; rough = 40).regime_names == ["blue", "red"]
+    @test fit_ouma(toy_tree, trait, simmap; rough = 40).regime_names == ["blue", "red"]
+    @test fit_oumva(toy_tree, trait, simmap; rough = 40).regime_names == ["blue", "red"]
 end
 
 @testset "OUM smoke test on real tree" begin
@@ -270,7 +270,7 @@ end
     simmap = simmap_sample(big_tree, priors, Q; root_prior = :flat, rng = MersenneTwister(123))
     trait = collect(range(0.0, 1.0; length = big_tree.ntips))
 
-    fit = fit_oum(big_tree, trait, simmap.edge_segments; max_iterations = 20)
+    fit = fit_oum(big_tree, trait, simmap.edge_segments; rough = 20)
     @test fit.success
     @test fit.model == :OUM
     @test fit.nregimes == 4
@@ -298,7 +298,7 @@ end
         end
     end
 
-    fit = fit_oum(tree, trait, edge_segments; max_iterations = 20, rel_tol = 1e-6)
+    fit = fit_oum(tree, trait, edge_segments; rough = 20, rel_tol = 1e-6)
     @test fit.success
     @test isfinite(fit.loglik)
 end
@@ -316,7 +316,7 @@ end
     @test random.root_cov_mode == :random
     @test isfinite(random.loglik)
 
-    fit = fit_ou1(tree, trait; max_iterations = 20, root_cov_mode = :random)
+    fit = fit_ou1(tree, trait; rough = 20, root_cov_mode = :random)
     @test fit.success
     @test fit.root_cov_mode == :random
     @test isfinite(fit.theta)
@@ -339,7 +339,7 @@ end
     ]
     legacy_spec = EvoTraits.ou_spec(:OUM; root_mean_mode = :stationary_design)
     legacy_cache = EvoTraits._prepare_oum_edge_cache(tree, edge_segments)
-    fitted = EvoTraits._ou_fit(tree, trait, legacy_spec; cache = legacy_cache, max_iterations = 20)
+    fitted = EvoTraits._ou_fit(tree, trait, legacy_spec; cache = legacy_cache, rough = 20)
     fit = EvoTraits._ou_multiregime_result(legacy_spec, fitted.bundle, fitted.profile, fitted.nregimes; result = fitted.result)
     @test fit.success
     @test fit.root_mean_mode == :stationary_design

@@ -43,7 +43,7 @@ end
     trait = [1.0, 1.1, 2.0, 2.1]
 
     fit_bm = fit_bm1(toy_tree, trait; max_iterations = 30)
-    fit_ou = fit_ou1(toy_tree, trait; max_iterations = 30)
+    fit_ou = fit_ou1(toy_tree, trait; rough = 30)
     eb_fit = fit_eb(toy_tree, trait; max_iterations = 30)
 
     table = aic_table(:BM1 => fit_bm, :OU1 => fit_ou, :EB => eb_fit)
@@ -93,6 +93,14 @@ end
     workflow_oum = fit_compare_estim(toy_tree, trait, [:OU1, :OUM, :OUMV, :OUMA, :OUMVA, :EBM]; edge_segments = edge_segments, max_iterations = 30)
     @test workflow_oum.asr !== nothing
     @test workflow_oum.asr.success
+
+    default_budget = fit_oum(toy_tree, trait, edge_segments; rough = 30, rel_tol = 1e-6)
+    @test workflow_oum.fits[:OUM].loglik == default_budget.loglik
+    candidate = ContinuousModelCandidate(name = :limited_oum, model = :OUM, kwargs = (rough = 5, polish = 2))
+    override = fit_compare(toy_tree, trait, [candidate]; edge_segments = edge_segments, max_iterations = 30)
+    limited = fit_oum(toy_tree, trait, edge_segments; rough = 5, polish = 2, rel_tol = 1e-6)
+    @test override.fits[:limited_oum].loglik == limited.loglik
+    @test override.fits[:limited_oum].iterations == limited.iterations
 
     @test_throws ArgumentError fit_compare_estim(toy_tree, trait, [:BM1, :BM1]; max_iterations = 10)
     @test_throws ArgumentError fit_compare_estim(toy_tree, trait, [:BM1, :OUM]; max_iterations = 10)

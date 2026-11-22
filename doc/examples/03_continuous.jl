@@ -10,7 +10,7 @@ comparison = fit_compare(tree, y, [:BM1, :BMM, :OUM];
 @test comparison.best_fit !== nothing
 println.(comparison.aic_table)
 
-fit = fit_oum(tree, y, sim; max_iterations = 500,
+fit = fit_oum(tree, y, sim; rough = 500, polish = 100,
     root_mean_mode = :regime, root_cov_mode = :fixed)
 @test fit.success
 asr = estim_node(tree, y, fit, sim)

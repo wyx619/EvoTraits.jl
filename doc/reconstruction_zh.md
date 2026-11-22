@@ -24,7 +24,7 @@ branch_table = estim_branch_table(tree, branch_asr)
 ## 从拟合到节点表与时间窗口
 
 ```julia
-fit = fit_oum(tree, y, sim; max_iterations = 1000)
+fit = fit_oum(tree, y, sim; rough = 1000)
 node_asr = estim_node(tree, y, fit, sim)
 node_tbl = estim_node_table(tree, node_asr; simmap = sim)
 windows = summarize_node_estimates_by_time(node_tbl, 4.0; w = 2.0)

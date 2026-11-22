@@ -24,7 +24,7 @@ For discrete fits, marginal ASR gives probabilities at each node, joint ASR give
 ## An end-to-end extraction
 
 ```julia
-fit = fit_oum(tree, y, sim; max_iterations = 1000)
+fit = fit_oum(tree, y, sim; rough = 1000)
 node_asr = estim_node(tree, y, fit, sim)
 node_tbl = estim_node_table(tree, node_asr; simmap = sim)
 windows = summarize_node_estimates_by_time(node_tbl, 4.0; w = 2.0)

@@ -49,7 +49,7 @@ end
 
     trait_uni = [1.0, 1.1, 2.0, 2.1]
     fit_ebm_res = fit_ebm(tree, trait_uni, edge_segments; max_iterations = 20)
-    fit_oum_res = fit_oum(tree, trait_uni, edge_segments; max_iterations = 20)
+    fit_oum_res = fit_oum(tree, trait_uni, edge_segments; rough = 20)
     branch_ebm_kw = estim_branch_for_simmap(tree, trait_uni, fit_ebm_res; edge_segments = edge_segments)
     branch_ebm_simmap = estim_branch_for_simmap(tree, trait_uni, fit_ebm_res, simmap)
     branch_oum_kw = estim_branch_for_simmap(tree, trait_uni, fit_oum_res; edge_segments = edge_segments)
@@ -329,11 +329,11 @@ end
 
     bm_fit = fit_bm1(toy_tree, trait; max_iterations = 30)
     bmm_fit = fit_bmm(toy_tree, trait, mapped; max_iterations = 30)
-    ou_fit = fit_ou1(toy_tree, trait; max_iterations = 30)
-    oum_fit = fit_oum(toy_tree, trait, edge_segments; max_iterations = 30)
-    oumv_fit = fit_oumv(toy_tree, trait, edge_segments; max_iterations = 30)
-    ouma_fit = fit_ouma(toy_tree, trait, edge_segments; max_iterations = 30)
-    oumva_fit = fit_oumva(toy_tree, trait, edge_segments; max_iterations = 30)
+    ou_fit = fit_ou1(toy_tree, trait; rough = 30)
+    oum_fit = fit_oum(toy_tree, trait, edge_segments; rough = 30)
+    oumv_fit = fit_oumv(toy_tree, trait, edge_segments; rough = 30)
+    ouma_fit = fit_ouma(toy_tree, trait, edge_segments; rough = 30)
+    oumva_fit = fit_oumva(toy_tree, trait, edge_segments; rough = 30)
     ebm_fit = fit_ebm(toy_tree, trait, edge_segments; max_iterations = 30)
     eb_fit = fit_eb(toy_tree, trait; max_iterations = 30)
 
@@ -393,7 +393,7 @@ end
 
     trait_uni = [1.0, 1.1, 2.0, 2.1]
     fit_bmm_res = fit_bmm(tree, trait_uni, mapped_edge; max_iterations = 30)
-    fit_oum_res = fit_oum(tree, trait_uni, edge_segments; max_iterations = 30)
+    fit_oum_res = fit_oum(tree, trait_uni, edge_segments; rough = 30)
     asr_bmm_kw = estim_node(tree, trait_uni, fit_bmm_res; mapped_edge = mapped_edge)
     asr_bmm_simmap = estim_node(tree, trait_uni, fit_bmm_res, simmap)
     asr_oum_kw = estim_node(tree, trait_uni, fit_oum_res; edge_segments = edge_segments)
@@ -521,7 +521,7 @@ end
     )
 
     trait_uni = [1.0, 1.1, 2.0, 2.1]
-    fit_uni = fit_oum(tree, trait_uni, edge_segments; max_iterations = 20)
+    fit_uni = fit_oum(tree, trait_uni, edge_segments; rough = 20)
     branch_uni = estim_branch_for_simmap(tree, trait_uni, fit_uni, simmap)
     tbl_uni = estim_branch_table(tree, branch_uni; map = map)
     @test nrow(tbl_uni) == sum(length, edge_segments)
@@ -589,7 +589,7 @@ end
     ]
     simmap = simmap_sample(big_tree, priors, Q; root_prior = :flat, rng = MersenneTwister(321))
     trait = collect(range(0.0, 1.0; length = big_tree.ntips))
-    fit = fit_oum(big_tree, trait, simmap.edge_segments; max_iterations = 20)
+    fit = fit_oum(big_tree, trait, simmap.edge_segments; rough = 20)
 asr = estim_node(big_tree, trait, fit; edge_segments = simmap.edge_segments)
 
     @test asr.success

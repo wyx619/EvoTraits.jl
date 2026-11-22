@@ -41,13 +41,21 @@ end
 Fit OUMVA, profiling the regime optima by GLS. Use
 `root_mean_mode=:regime` with `root_cov_mode=:fixed`.
 Inspect `mean_diagnostics` for identifiability separately from `converged`.
+
+For each start, `rough` limits coarse-search evaluations (default: 800) and
+`polish` limits refinement iterations (default: 100).
+`n_starts` adds random starts to the built-in candidates (default: zero).
+Set `random_seed` to reproduce the random starts.
 """
 function fit_oumva(
     tree::CompactTree,
     trait::AbstractVector{<:Real},
     edge_segments::Vector{Vector{SimmapSegment}};
-    max_iterations::Integer = 800,
+    rough::Integer = 800,
+    polish::Integer = 100,
     rel_tol::Float64 = 1e-5,
+    n_starts::Integer = 0,
+    random_seed = nothing,
     root_mean_mode::Symbol = :regime,
     root_cov_mode::Symbol = :fixed,
     trait_name = nothing,
@@ -60,8 +68,11 @@ function fit_oumva(
         trait,
         spec;
         cache = cache,
-        max_iterations = max_iterations,
+        rough = rough,
+        polish = polish,
         rel_tol = rel_tol,
+        n_starts = n_starts,
+        random_seed = random_seed,
     )
     return _ou_multiregime_result(spec, fit.bundle, fit.profile, fit.nregimes; result = fit.result, trait_name = trait_name, regime_names = regime_names)
 end

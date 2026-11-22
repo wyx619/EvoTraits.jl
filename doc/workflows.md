@@ -52,7 +52,7 @@ For vector inputs use univariate symbols such as `:BM1, :BMM, :OU1, :OUM, :EB`. 
 candidates = [
     ContinuousModelCandidate(name = :bm, model = :BM1),
     ContinuousModelCandidate(name = :oum, model = :OUM,
-        kwargs = (max_iterations = 2000,
+        kwargs = (rough = 2000, polish = 100,
                   root_mean_mode = :regime,
                   root_cov_mode = :fixed)),
 ]
@@ -60,7 +60,7 @@ comparison = fit_compare(tree, y, candidates;
     edge_segments = sim.edge_segments)
 ```
 
-Candidate keywords override common workflow settings. Names identify outputs and should be unique. Keep a copy of the candidate definitions alongside exported tables.
+Candidate keywords override common workflow settings. For univariate OU candidates, the workflow-level `max_iterations` supplies the default `rough` budget; set `rough` and `polish` in candidate keywords for separate control. Names identify outputs and should be unique. Keep a copy of the candidate definitions alongside exported tables.
 
 ## Returned objects and selection
 

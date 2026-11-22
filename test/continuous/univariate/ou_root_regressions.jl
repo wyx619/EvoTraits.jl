@@ -205,7 +205,7 @@ end
 @testset "OUM-family fitted means and diagnostics" begin
     tree, segments, y = ou_root_fixture()
     for fitter in (fit_oum, fit_oumv, fit_ouma, fit_oumva)
-        fit = fitter(tree, y, segments; max_iterations = 60)
+        fit = fitter(tree, y, segments; rough = 60)
         @test fit.success
         @test fit.theta0 === nothing
         @test fit.mean_diagnostics !== nothing

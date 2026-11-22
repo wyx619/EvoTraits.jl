@@ -1,9 +1,19 @@
-@inline function _ou_multistart_count(model::Symbol)
+@inline function _ou_structured_start_count(model::Symbol)
     model === :OUM && return 10
     model === :OUMV && return 10
     model === :OUMA && return 10
     model === :OUMVA && return 20
     return 3
+end
+
+function _ou_append_random_starts!(sample, candidates::Vector{Vector{Float64}}, n_starts::Integer, random_seed)
+    n_starts >= 0 || throw(ArgumentError("n_starts must be nonnegative"))
+    n_starts == 0 && return candidates
+    rng = random_seed === nothing ? Random.default_rng() : Random.MersenneTwister(Int(random_seed))
+    for _ in 1:n_starts
+        push!(candidates, sample(rng))
+    end
+    return candidates
 end
 
 function _ou_scale_pattern(n::Integer, kind::Symbol)
@@ -162,7 +172,7 @@ function _ou_multistart_candidates(
         end
     end
 
-    target = _ou_multistart_count(spec.model)
+    target = _ou_structured_start_count(spec.model)
     if length(candidates) > target
         resize!(candidates, target)
     end

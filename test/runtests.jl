@@ -24,6 +24,7 @@ include("tools/node_time_summary.jl")
 
 include("continuous/univariate/bm_family.jl")
 include("continuous/univariate/ou_family.jl")
+include("continuous/univariate/ou_multistart.jl")
 include("continuous/univariate/ou_root_regressions.jl")
 include("continuous/univariate/ouwie_reference.jl")
 include("continuous/univariate/oumva_numerics.jl")

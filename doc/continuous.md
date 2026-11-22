@@ -14,7 +14,7 @@
 Use a tree-aligned vector; regime models require mapped branch information. Fixed-parameter likelihoods use names such as `ou1_LL` and `oum_LL`.
 
 ```julia
-fit = fit_ou1(tree, y; max_iterations = 1000)
+fit = fit_ou1(tree, y; rough = 1000, polish = 60)
 fit.loglik, fit.aic, fit.converged
 asr = estim_node(tree, y, fit)
 ```
@@ -45,17 +45,19 @@ The active regime `r` comes from the mapped branch segment.
 
 ```julia
 oum = fit_oum(tree, y, sim;
-    max_iterations = 1000, rel_tol = 1e-6,
+    rough = 1000, polish = 100, rel_tol = 1e-6,
     root_mean_mode = :regime, root_cov_mode = :fixed)
 oumva = fit_oumva(tree, y, sim;
-    max_iterations = 2000, rel_tol = 1e-6)
+    rough = 2000, polish = 500, rel_tol = 1e-6)
 oumva.theta_regimes
 oumva.alpha_regimes
 oumva.sigma2
 oumva.regime_names
 ```
 
-The inputs `tree`, `y` and `sim` must be aligned as described in [SIMMAP](simmap.md). The public univariate fit functions do not expose the multivariate keywords `n_starts` or `polish_iterations`. Internal coarse-search and refinement stages are managed by the implementation. A larger `max_iterations` increases the search budget.
+The inputs `tree`, `y` and `sim` must be aligned as described in [SIMMAP](simmap.md). In all five univariate OU fits, `n_starts` adds random starts to the built-in structured candidates. The default `n_starts=0` uses only the built-in candidates. Set `random_seed` for reproducible random starts.
+
+`rough` limits coarse-search function evaluations per start, while `polish` limits L-BFGS refinement iterations per start. Defaults are `300/60` for OU1, `500/100` for OUM, `600/100` for OUMV and OUMA, and `800/100` for OUMVA.
 
 ## Root mean and covariance are different choices
 
