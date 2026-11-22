@@ -22,12 +22,13 @@ function _mvou_transition_from_eigen(eigA, t::Real)
     return eigA.vectors * Diagonal(vals) * eigA.vectors'
 end
 
-function _mvou_transition_from_eigen!(out::AbstractMatrix{Float64}, eigA, t::Real)
+function _mvou_transition_from_eigen!(out::AbstractMatrix{Float64}, eigA, t::Real; increment::Bool = false)
     p = size(out, 1)
     size(out, 2) == p || throw(ArgumentError("transition output must be square"))
     fill!(out, 0.0)
     @inbounds for k in 1:p
-        scale = exp(-eigA.values[k] * Float64(t))
+        decay = -eigA.values[k] * Float64(t)
+        scale = increment ? -expm1(decay) : exp(decay)
         for j in 1:p
             right = eigA.vectors[j, k]
             for i in 1:p
@@ -36,6 +37,32 @@ function _mvou_transition_from_eigen!(out::AbstractMatrix{Float64}, eigA, t::Rea
         end
     end
     return out
+end
+
+# Overwrite the transition with I - Phi without cancelling short-time increments.
+function _mvou_mean_increment!(Phi, factor::LinearAlgebra.Eigen, t)
+    return _mvou_transition_from_eigen!(Phi, factor, t; increment = true)
+end
+
+function _mvou_mean_increment!(Phi, A::Diagonal, t)
+    for i in axes(Phi, 1)
+        Phi[i, i] = -expm1(-A[i, i] * t)
+    end
+    return Phi
+end
+
+function _mvou_mean_increment!(Phi, factor::LinearAlgebra.Schur, t)
+    p = size(Phi, 1)
+    T, Z = factor.T, factor.Z
+    if t * opnorm(T, Inf) <= 0.5
+        E = exp(t * [-T T; zeros(p, 2p)])
+        mul!(Phi, Z * (@view E[1:p, p+1:2p]), Z')
+    else
+        @inbounds for j in 1:p, i in 1:p
+            Phi[i, j] = (i == j ? 1.0 : 0.0) - Phi[i, j]
+        end
+    end
+    return Phi
 end
 
 @inline function _mvou_logdet_chol(chol)
@@ -286,7 +313,13 @@ end
 end
 
 @inline function _mvou_transition_from_factor!(out::AbstractMatrix{Float64}, factor, A_decomp::Symbol, t::Real)
-    if A_decomp === :cholesky
+    if iszero(t)
+        fill!(out, 0.0)
+        for i in axes(out, 1)
+            out[i, i] = 1.0
+        end
+        return out
+    elseif A_decomp === :cholesky
         return _mvou_transition_from_eigen!(out, factor, t)
     elseif A_decomp === :diagonal
         fill!(out, 0.0)
@@ -325,324 +358,183 @@ end
 
 
 
-function _mvou_branch_cache(
-    precalc::MVOUPrecalc,
-    A::AbstractMatrix{<:Real},
-    Sigma::AbstractMatrix{<:Real},
-)
-    p = size(A, 1)
-    Phi = Array{Float64, 3}(undef, p, p, length(precalc.branch_lengths))
-    Q = Array{Float64, 3}(undef, p, p, length(precalc.branch_lengths))
-    Qinv = Array{Float64, 3}(undef, p, p, length(precalc.branch_lengths))
-    logdet_Q = Vector{Float64}(undef, length(precalc.branch_lengths))
-    work = zeros(Float64, p, p)
-    return _mvou_branch_cache!(Phi, Q, Qinv, logdet_Q, precalc, A, Sigma; chol_work = work)
+function _mvou_prepare_diffusion(factor::LinearAlgebra.Eigen, Sigma)
+    return factor.vectors' * Sigma * factor.vectors
 end
 
-function _mvou_branch_cache!(
-    Phi::Array{Float64, 3},
-    Q::Array{Float64, 3},
-    Qinv::Array{Float64, 3},
-    logdet_Q::AbstractVector{Float64},
-    precalc::MVOUPrecalc,
-    A::AbstractMatrix{<:Real},
-    Sigma::AbstractMatrix{<:Real},
-    ;
-    chol_work::Union{Nothing, AbstractMatrix{Float64}} = nothing,
-    reuse_phi::Bool = false,
-)
-    p = size(A, 1)
-    size(Phi) == (p, p, length(precalc.branch_lengths)) || throw(ArgumentError("Phi workspace has incompatible dimensions"))
-    size(Q) == (p, p, length(precalc.branch_lengths)) || throw(ArgumentError("Q workspace has incompatible dimensions"))
-    size(Qinv) == (p, p, length(precalc.branch_lengths)) || throw(ArgumentError("Qinv workspace has incompatible dimensions"))
-    length(logdet_Q) == length(precalc.branch_lengths) || throw(ArgumentError("logdet_Q workspace has incompatible dimensions"))
-    factor = reuse_phi ? nothing : _mvou_transition_factor(A, precalc.A_decomp)
-    Sstat = _mvou_stationary_covariance(A, Sigma, precalc.A_decomp)
-    work = chol_work === nothing ? zeros(Float64, p, p) : chol_work
-    size(work) == (p, p) || throw(ArgumentError("Cholesky workspace has incompatible dimensions"))
-    for edge in eachindex(precalc.branch_lengths)
-        t = precalc.branch_lengths[edge]
-        Phi_edge = @view Phi[:, :, edge]
-        Q_edge = @view Q[:, :, edge]
-        tmp = @view Qinv[:, :, edge]
-        if !reuse_phi
-            _mvou_transition_from_factor!(Phi_edge, factor, precalc.A_decomp, t)
-        end
-        mul!(tmp, Phi_edge, Sstat)
-        mul!(Q_edge, tmp, transpose(Phi_edge), -1.0, 0.0)
-        @inbounds for j in 1:p
-            Q_edge[j, j] += Sstat[j, j]
-            for i in (j + 1):p
-                v = 0.5 * (Sstat[i, j] + Q_edge[i, j] + Sstat[j, i] + Q_edge[j, i])
-                Q_edge[i, j] = v
-                Q_edge[j, i] = v
-            end
-        end
-        logdet_Q[edge] = _mvou_qinv_logdet_small!(@view(Qinv[:, :, edge]), Q_edge, work)
+_mvou_prepare_diffusion(::Diagonal, Sigma) = Sigma
+
+function _mvou_prepare_diffusion(factor::LinearAlgebra.Schur, Sigma)
+    T, Z = factor.T, factor.Z
+    p = size(T, 1)
+    scale = maximum(abs, Sigma)
+    rotated = Z' * (Sigma / scale) * Z
+    stationary = reshape((kron(I(p), T) + kron(T, I(p))) \ vec(rotated), p, p)
+    return (; stationary = scale * (Z * stationary * Z'),
+        block = [-T rotated; zeros(p, p) T'], scale, rate = opnorm(T, Inf))
+end
+
+@inline function _mvou_decay_integral(rate, t)
+    return iszero(rate) ? t : -expm1(-rate * t) / rate
+end
+
+function _mvou_segment_cov!(out, factor::LinearAlgebra.Eigen, diffusion, Phi, t, work, rotated)
+    U, rates = factor.vectors, factor.values
+    @inbounds for j in axes(out, 2), i in axes(out, 1)
+        rotated[i, j] = diffusion[i, j] * _mvou_decay_integral(rates[i] + rates[j], t)
     end
-    return (Phi = Phi, Q = Q, Qinv = Qinv, logdet_Q = logdet_Q, Sstat = Sstat)
+    mul!(work, U, rotated)
+    mul!(out, work, U')
+    return out
 end
 
-function _mvoumv_branch_cache(
-    precalc::MVOUPrecalc,
-    A::AbstractMatrix{<:Real},
-    Sigma_regimes::Array{Float64, 3},
-)
-    p = size(A, 1)
-    Phi = Array{Float64, 3}(undef, p, p, length(precalc.branch_lengths))
-    Q = Array{Float64, 3}(undef, p, p, length(precalc.branch_lengths))
-    Qinv = Array{Float64, 3}(undef, p, p, length(precalc.branch_lengths))
-    logdet_Q = Vector{Float64}(undef, length(precalc.branch_lengths))
-    work = zeros(Float64, p, p)
-    return _mvoumv_branch_cache!(Phi, Q, Qinv, logdet_Q, precalc, A, Sigma_regimes; chol_work = work)
-end
-
-function _mvoumv_branch_cache!(
-    Phi::Array{Float64, 3},
-    Q::Array{Float64, 3},
-    Qinv::Array{Float64, 3},
-    logdet_Q::AbstractVector{Float64},
-    precalc::MVOUPrecalc,
-    A::AbstractMatrix{<:Real},
-    Sigma_regimes::Array{Float64, 3},
-    ;
-    chol_work::Union{Nothing, AbstractMatrix{Float64}} = nothing,
-)
-    p = size(A, 1)
-    size(Phi) == (p, p, length(precalc.branch_lengths)) || throw(ArgumentError("Phi workspace has incompatible dimensions"))
-    size(Q) == (p, p, length(precalc.branch_lengths)) || throw(ArgumentError("Q workspace has incompatible dimensions"))
-    size(Qinv) == (p, p, length(precalc.branch_lengths)) || throw(ArgumentError("Qinv workspace has incompatible dimensions"))
-    length(logdet_Q) == length(precalc.branch_lengths) || throw(ArgumentError("logdet_Q workspace has incompatible dimensions"))
-    size(Sigma_regimes, 1) == p == size(Sigma_regimes, 2) || throw(ArgumentError("Sigma_regimes dimensions must match A"))
-    size(Sigma_regimes, 3) == precalc.nregimes || throw(ArgumentError("Sigma_regimes regime count must match precalc"))
-    factor = _mvou_transition_factor(A, precalc.A_decomp)
-    stationary = [_mvou_stationary_covariance(A, Sigma_regimes[:, :, r], precalc.A_decomp) for r in 1:precalc.nregimes]
-    work = chol_work === nothing ? zeros(Float64, p, p) : chol_work
-    size(work) == (p, p) || throw(ArgumentError("Cholesky workspace has incompatible dimensions"))
-    Phi_seg = zeros(Float64, p, p)
-    Phi_total = Matrix{Float64}(I, p, p)
-    Q_total = zeros(Float64, p, p)
-    Q_seg = zeros(Float64, p, p)
-    tmp1 = zeros(Float64, p, p)
-    tmp2 = zeros(Float64, p, p)
-
-    for edge in eachindex(precalc.branch_lengths)
-        segs = precalc.edge_segments[edge]
-        isempty(segs) && throw(ArgumentError("edge_segments[$edge] is empty"))
-        fill!(Phi_total, 0.0)
-        fill!(Q_total, 0.0)
-        @inbounds for i in 1:p
-            Phi_total[i, i] = 1.0
-        end
-        for seg in segs
-            _mvou_transition_from_factor!(Phi_seg, factor, precalc.A_decomp, seg.length)
-            Sstat = stationary[Int(seg.state)]
-            mul!(tmp1, Phi_seg, Sstat)
-            mul!(Q_seg, tmp1, transpose(Phi_seg))
-            @inbounds for j in 1:p
-                Q_seg[j, j] = Sstat[j, j] - Q_seg[j, j]
-                for i in (j + 1):p
-                    v = 0.5 * (Sstat[i, j] - Q_seg[i, j] + Sstat[j, i] - Q_seg[j, i])
-                    Q_seg[i, j] = v
-                    Q_seg[j, i] = v
-                end
-            end
-            mul!(tmp1, Phi_seg, Q_total)
-            mul!(tmp2, tmp1, transpose(Phi_seg))
-            @. Q_total = tmp2 + Q_seg
-            mul!(tmp1, Phi_seg, Phi_total)
-            copyto!(Phi_total, tmp1)
-        end
-        Phi[:, :, edge] .= Phi_total
-        Q_edge = @view Q[:, :, edge]
-        copyto!(Q_edge, Q_total)
-        @inbounds for j in 1:p
-            for i in (j + 1):p
-                v = 0.5 * (Q_edge[i, j] + Q_edge[j, i])
-                Q_edge[i, j] = v
-                Q_edge[j, i] = v
-            end
-        end
-        logdet_Q[edge] = _mvou_qinv_logdet_small!(@view(Qinv[:, :, edge]), @view(Q[:, :, edge]), work)
+function _mvou_segment_cov!(out, A::Diagonal, Sigma, Phi, t, work, rotated)
+    @inbounds for j in axes(out, 2), i in axes(out, 1)
+        out[i, j] = Sigma[i, j] * _mvou_decay_integral(A[i, i] + A[j, j], t)
     end
-    return (Phi = Phi, Q = Q, Qinv = Qinv, logdet_Q = logdet_Q)
+    return out
 end
 
-function _mvouma_branch_cache(
-    precalc::MVOUPrecalc,
-    A_regimes::Array{Float64, 3},
-    Sigma::AbstractMatrix{<:Real},
-)
-    p = size(Sigma, 1)
-    Phi = Array{Float64, 3}(undef, p, p, length(precalc.branch_lengths))
-    Q = Array{Float64, 3}(undef, p, p, length(precalc.branch_lengths))
-    Qinv = Array{Float64, 3}(undef, p, p, length(precalc.branch_lengths))
-    logdet_Q = Vector{Float64}(undef, length(precalc.branch_lengths))
-    work = zeros(Float64, p, p)
-    return _mvouma_branch_cache!(Phi, Q, Qinv, logdet_Q, precalc, A_regimes, Sigma; chol_work = work)
-end
-
-function _mvouma_branch_cache!(
-    Phi::Array{Float64, 3},
-    Q::Array{Float64, 3},
-    Qinv::Array{Float64, 3},
-    logdet_Q::AbstractVector{Float64},
-    precalc::MVOUPrecalc,
-    A_regimes::Array{Float64, 3},
-    Sigma::AbstractMatrix{<:Real},
-    ;
-    chol_work::Union{Nothing, AbstractMatrix{Float64}} = nothing,
-)
-    p = size(Sigma, 1)
-    size(Phi) == (p, p, length(precalc.branch_lengths)) || throw(ArgumentError("Phi workspace has incompatible dimensions"))
-    size(Q) == (p, p, length(precalc.branch_lengths)) || throw(ArgumentError("Q workspace has incompatible dimensions"))
-    size(Qinv) == (p, p, length(precalc.branch_lengths)) || throw(ArgumentError("Qinv workspace has incompatible dimensions"))
-    length(logdet_Q) == length(precalc.branch_lengths) || throw(ArgumentError("logdet_Q workspace has incompatible dimensions"))
-    size(Sigma, 2) == p || throw(ArgumentError("Sigma must be square"))
-    size(A_regimes, 1) == size(A_regimes, 2) == p || throw(ArgumentError("A_regimes dimensions must match Sigma"))
-    size(A_regimes, 3) == precalc.nregimes || throw(ArgumentError("A_regimes regime count must match precalc"))
-    factors = [_mvou_transition_factor(A_regimes[:, :, r], precalc.A_decomp) for r in 1:precalc.nregimes]
-    stationary = [_mvou_stationary_covariance(A_regimes[:, :, r], Sigma, precalc.A_decomp) for r in 1:precalc.nregimes]
-    work = chol_work === nothing ? zeros(Float64, p, p) : chol_work
-    size(work) == (p, p) || throw(ArgumentError("Cholesky workspace has incompatible dimensions"))
-    Phi_seg = zeros(Float64, p, p)
-    Phi_total = Matrix{Float64}(I, p, p)
-    Q_total = zeros(Float64, p, p)
-    Q_seg = zeros(Float64, p, p)
-    tmp1 = zeros(Float64, p, p)
-    tmp2 = zeros(Float64, p, p)
-
-    for edge in eachindex(precalc.branch_lengths)
-        segs = precalc.edge_segments[edge]
-        isempty(segs) && throw(ArgumentError("edge_segments[$edge] is empty"))
-        fill!(Phi_total, 0.0)
-        fill!(Q_total, 0.0)
-        @inbounds for i in 1:p
-            Phi_total[i, i] = 1.0
-        end
-        for seg in segs
-            r = Int(seg.state)
-            _mvou_transition_from_factor!(Phi_seg, factors[r], precalc.A_decomp, seg.length)
-            Sstat = stationary[r]
-            mul!(tmp1, Phi_seg, Sstat)
-            mul!(Q_seg, tmp1, transpose(Phi_seg))
-            @inbounds for j in 1:p
-                Q_seg[j, j] = Sstat[j, j] - Q_seg[j, j]
-                for i in (j + 1):p
-                    v = 0.5 * (Sstat[i, j] - Q_seg[i, j] + Sstat[j, i] - Q_seg[j, i])
-                    Q_seg[i, j] = v
-                    Q_seg[j, i] = v
-                end
-            end
-            mul!(tmp1, Phi_seg, Q_total)
-            mul!(tmp2, tmp1, transpose(Phi_seg))
-            @. Q_total = tmp2 + Q_seg
-            mul!(tmp1, Phi_seg, Phi_total)
-            copyto!(Phi_total, tmp1)
-        end
-        Phi[:, :, edge] .= Phi_total
-        Q_edge = @view Q[:, :, edge]
-        copyto!(Q_edge, Q_total)
-        @inbounds for j in 1:p
-            for i in (j + 1):p
-                v = 0.5 * (Q_edge[i, j] + Q_edge[j, i])
-                Q_edge[i, j] = v
-                Q_edge[j, i] = v
-            end
-        end
-        logdet_Q[edge] = _mvou_qinv_logdet_small!(@view(Qinv[:, :, edge]), Q_edge, work)
+function _mvou_segment_cov!(out, factor::LinearAlgebra.Schur, diffusion, Phi, t, work, rotated)
+    if t * diffusion.rate <= 0.5
+        # Van Loan only at short times; its growing block can overflow on long branches.
+        p = size(out, 1)
+        E = exp(t * diffusion.block)
+        V = (@view E[1:p, p+1:2p]) * (@view E[1:p, 1:p])'
+        Z = factor.Z
+        mul!(out, Z * V, Z', diffusion.scale, 0.0)
+    else
+        mul!(work, Phi, diffusion.stationary)
+        copyto!(out, diffusion.stationary)
+        mul!(out, work, Phi', -1.0, 1.0)
     end
-    return (Phi = Phi, Q = Q, Qinv = Qinv, logdet_Q = logdet_Q)
+    return out
 end
 
-function _mvoumva_branch_cache(
-    precalc::MVOUPrecalc,
-    A_regimes::Array{Float64, 3},
-    Sigma_regimes::Array{Float64, 3},
-)
-    p = size(A_regimes, 1)
-    Phi = Array{Float64, 3}(undef, p, p, length(precalc.branch_lengths))
-    Q = Array{Float64, 3}(undef, p, p, length(precalc.branch_lengths))
-    Qinv = Array{Float64, 3}(undef, p, p, length(precalc.branch_lengths))
-    logdet_Q = Vector{Float64}(undef, length(precalc.branch_lengths))
-    work = zeros(Float64, p, p)
-    return _mvoumva_branch_cache!(Phi, Q, Qinv, logdet_Q, precalc, A_regimes, Sigma_regimes; chol_work = work)
+function _mvou_prepare_kernels(As, Sigmas, decomp)
+    shared_A, shared_Sigma = length(As) == 1, length(Sigmas) == 1
+    factors = [_mvou_transition_factor(A, decomp) for A in As]
+    diffusion = [_mvou_prepare_diffusion(factors[shared_A ? 1 : r], Sigmas[shared_Sigma ? 1 : r])
+        for r in 1:max(length(As), length(Sigmas))]
+    return (; factors, diffusion, decomp, shared_A, shared_Sigma)
 end
 
-function _mvoumva_branch_cache!(
-    Phi::Array{Float64, 3},
-    Q::Array{Float64, 3},
-    Qinv::Array{Float64, 3},
-    logdet_Q::AbstractVector{Float64},
-    precalc::MVOUPrecalc,
-    A_regimes::Array{Float64, 3},
-    Sigma_regimes::Array{Float64, 3},
-    ;
-    chol_work::Union{Nothing, AbstractMatrix{Float64}} = nothing,
-)
-    p = size(A_regimes, 1)
-    size(Phi) == (p, p, length(precalc.branch_lengths)) || throw(ArgumentError("Phi workspace has incompatible dimensions"))
-    size(Q) == (p, p, length(precalc.branch_lengths)) || throw(ArgumentError("Q workspace has incompatible dimensions"))
-    size(Qinv) == (p, p, length(precalc.branch_lengths)) || throw(ArgumentError("Qinv workspace has incompatible dimensions"))
-    length(logdet_Q) == length(precalc.branch_lengths) || throw(ArgumentError("logdet_Q workspace has incompatible dimensions"))
-    size(A_regimes, 2) == p || throw(ArgumentError("A_regimes must be square per regime"))
-    size(Sigma_regimes, 1) == size(Sigma_regimes, 2) == p || throw(ArgumentError("Sigma_regimes dimensions must match A_regimes"))
-    size(A_regimes, 3) == size(Sigma_regimes, 3) == precalc.nregimes || throw(ArgumentError("Regime counts must match precalc"))
-    factors = [_mvou_transition_factor(A_regimes[:, :, r], precalc.A_decomp) for r in 1:precalc.nregimes]
-    stationary = [_mvou_stationary_covariance(A_regimes[:, :, r], Sigma_regimes[:, :, r], precalc.A_decomp) for r in 1:precalc.nregimes]
-    work = chol_work === nothing ? zeros(Float64, p, p) : chol_work
-    size(work) == (p, p) || throw(ArgumentError("Cholesky workspace has incompatible dimensions"))
-    Phi_seg = zeros(Float64, p, p)
-    Phi_total = Matrix{Float64}(I, p, p)
-    Q_total = zeros(Float64, p, p)
-    Q_seg = zeros(Float64, p, p)
-    tmp1 = zeros(Float64, p, p)
-    tmp2 = zeros(Float64, p, p)
+@inline _mvou_regime_factor(kernel, r) = kernel.factors[kernel.shared_A ? 1 : r]
 
-    for edge in eachindex(precalc.branch_lengths)
-        segs = precalc.edge_segments[edge]
-        isempty(segs) && throw(ArgumentError("edge_segments[$edge] is empty"))
-        fill!(Phi_total, 0.0)
-        fill!(Q_total, 0.0)
-        @inbounds for i in 1:p
-            Phi_total[i, i] = 1.0
-        end
-        for seg in segs
-            r = Int(seg.state)
-            _mvou_transition_from_factor!(Phi_seg, factors[r], precalc.A_decomp, seg.length)
-            Sstat = stationary[r]
-            mul!(tmp1, Phi_seg, Sstat)
-            mul!(Q_seg, tmp1, transpose(Phi_seg))
-            @inbounds for j in 1:p
-                Q_seg[j, j] = Sstat[j, j] - Q_seg[j, j]
-                for i in (j + 1):p
-                    v = 0.5 * (Sstat[i, j] - Q_seg[i, j] + Sstat[j, i] - Q_seg[j, i])
-                    Q_seg[i, j] = v
-                    Q_seg[j, i] = v
-                end
+function _mvou_fill_kernels!(Phi, Q, precalc, As, Sigmas; reuse_phi::Bool = false)
+    p = size(first(As), 1)
+    decomp = precalc.A_decomp
+    kernel = _mvou_prepare_kernels(As, Sigmas, decomp)
+    F, V, tmp, rotated = (zeros(p, p) for _ in 1:4)
+    for (edge, t) in enumerate(precalc.branch_lengths)
+        P, C = @view(Phi[:, :, edge]), @view(Q[:, :, edge])
+        if iszero(t)
+            fill!(P, 0.0)
+            fill!(C, 0.0)
+            for j in 1:p
+                P[j, j] = 1.0
             end
-            mul!(tmp1, Phi_seg, Q_total)
-            mul!(tmp2, tmp1, transpose(Phi_seg))
-            @. Q_total = tmp2 + Q_seg
-            mul!(tmp1, Phi_seg, Phi_total)
-            copyto!(Phi_total, tmp1)
-        end
-        Phi[:, :, edge] .= Phi_total
-        Q_edge = @view Q[:, :, edge]
-        copyto!(Q_edge, Q_total)
-        @inbounds for j in 1:p
-            for i in (j + 1):p
-                v = 0.5 * (Q_edge[i, j] + Q_edge[j, i])
-                Q_edge[i, j] = v
-                Q_edge[j, i] = v
+        elseif kernel.shared_A && kernel.shared_Sigma
+            factor = kernel.factors[1]
+            reuse_phi || _mvou_transition_from_factor!(P, factor, decomp, t)
+            _mvou_segment_cov!(C, factor, kernel.diffusion[1], P, t, tmp, rotated)
+        else
+            fill!(P, 0.0)
+            fill!(C, 0.0)
+            for j in 1:p
+                P[j, j] = 1.0
+            end
+            for seg in precalc.edge_segments[edge]
+                iszero(seg.length) && continue
+                r = Int(seg.state)
+                factor = _mvou_regime_factor(kernel, r)
+                _mvou_transition_from_factor!(F, factor, decomp, seg.length)
+                _mvou_segment_cov!(V, factor, kernel.diffusion[r], F, seg.length, tmp, rotated)
+                mul!(tmp, F, C)
+                copyto!(C, V)
+                mul!(C, tmp, F', 1.0, 1.0)
+                mul!(tmp, F, P)
+                copyto!(P, tmp)
             end
         end
-        logdet_Q[edge] = _mvou_qinv_logdet_small!(@view(Qinv[:, :, edge]), Q_edge, work)
+        @inbounds for j in 1:p, i in j+1:p
+            C[i, j] = C[j, i] = (C[i, j] + C[j, i]) / 2
+        end
     end
-    return (Phi = Phi, Q = Q, Qinv = Qinv, logdet_Q = logdet_Q)
+    return (; Phi, Q)
 end
 
+function _mvou_kernel_cache(precalc, As, Sigmas)
+    p, n = size(first(As), 1), length(precalc.branch_lengths)
+    return _mvou_fill_kernels!(Array{Float64}(undef, p, p, n),
+        Array{Float64}(undef, p, p, n), precalc, As, Sigmas)
+end
 
+function _mvou_kernel_blocks(bundle::MVOUParameterBundle)
+    As = isempty(bundle.A_regimes) ? (bundle.A,) : eachslice(bundle.A_regimes; dims = 3)
+    Sigmas = isempty(bundle.Sigma_regimes) ? (bundle.Sigma,) : eachslice(bundle.Sigma_regimes; dims = 3)
+    return As, Sigmas
+end
+
+function _mvou_cache_inverses!(branch, Qinv, logdet_Q, chol_work)
+    p = size(branch.Q, 1)
+    work = chol_work === nothing ? zeros(p, p) : chol_work
+    for edge in axes(branch.Q, 3)
+        Q = @view branch.Q[:, :, edge]
+        inverse = @view Qinv[:, :, edge]
+        logdet_Q[edge] = if iszero(Q)
+            fill!(inverse, 0.0)
+            NaN
+        else
+            _mvou_qinv_logdet_small!(inverse, Q, work)
+        end
+    end
+    return merge(branch, (; Qinv, logdet_Q))
+end
+
+function _mvou_cache_inverses(branch)
+    return _mvou_cache_inverses!(branch, similar(branch.Q), zeros(size(branch.Q, 3)), nothing)
+end
+
+function _mvou_branch_cache(precalc, A, Sigma)
+    return _mvou_cache_inverses(_mvou_kernel_cache(precalc, (A,), (Sigma,)))
+end
+
+function _mvou_branch_cache!(Phi, Q, Qinv, logdet_Q, precalc, A, Sigma;
+    chol_work = nothing, reuse_phi::Bool = false)
+    branch = _mvou_fill_kernels!(Phi, Q, precalc, (A,), (Sigma,); reuse_phi)
+    return _mvou_cache_inverses!(branch, Qinv, logdet_Q, chol_work)
+end
+
+function _mvoumv_branch_cache(precalc, A, Sigma_regimes)
+    return _mvou_cache_inverses(_mvou_kernel_cache(precalc, (A,), eachslice(Sigma_regimes; dims = 3)))
+end
+
+function _mvoumv_branch_cache!(Phi, Q, Qinv, logdet_Q, precalc, A, Sigma_regimes;
+    chol_work = nothing)
+    branch = _mvou_fill_kernels!(Phi, Q, precalc, (A,), eachslice(Sigma_regimes; dims = 3))
+    return _mvou_cache_inverses!(branch, Qinv, logdet_Q, chol_work)
+end
+
+function _mvouma_branch_cache(precalc, A_regimes, Sigma)
+    return _mvou_cache_inverses(_mvou_kernel_cache(precalc, eachslice(A_regimes; dims = 3), (Sigma,)))
+end
+
+function _mvouma_branch_cache!(Phi, Q, Qinv, logdet_Q, precalc, A_regimes, Sigma;
+    chol_work = nothing)
+    branch = _mvou_fill_kernels!(Phi, Q, precalc, eachslice(A_regimes; dims = 3), (Sigma,))
+    return _mvou_cache_inverses!(branch, Qinv, logdet_Q, chol_work)
+end
+
+function _mvoumva_branch_cache(precalc, A_regimes, Sigma_regimes)
+    return _mvou_cache_inverses(_mvou_kernel_cache(precalc, eachslice(A_regimes; dims = 3), eachslice(Sigma_regimes; dims = 3)))
+end
+
+function _mvoumva_branch_cache!(Phi, Q, Qinv, logdet_Q, precalc, A_regimes, Sigma_regimes;
+    chol_work = nothing)
+    branch = _mvou_fill_kernels!(Phi, Q, precalc, eachslice(A_regimes; dims = 3), eachslice(Sigma_regimes; dims = 3))
+    return _mvou_cache_inverses!(branch, Qinv, logdet_Q, chol_work)
+end
 
 function _mvou_normalize_design!(W::AbstractMatrix{Float64})
     for row in axes(W, 1)
@@ -795,25 +687,27 @@ function _mvou_node_design_matrices!(
         for edge in tree.first_child_edge[node]:tree.last_child_edge[node]
             edge == 0 && continue
             child = Int(tree.child_of_edge[edge])
-            work .= designs[node]
+            dest = designs[child]
+            copyto!(dest, designs[node])
             for seg in edge_segments[Int(edge)]
+                iszero(seg.length) && continue
                 r = Int(seg.state)
                 _mvou_transition_from_factor!(transition_work, factor, A_decomp, seg.length)
-                dest = designs[child]
                 @inbounds for col in 1:ncols
                     for i in 1:p
                         acc = 0.0
                         for k in 1:p
-                            acc += transition_work[i, k] * work[k, col]
+                            acc += transition_work[i, k] * dest[k, col]
                         end
-                        dest[i, col] = acc
+                        work[i, col] = acc
                     end
                 end
+                _mvou_mean_increment!(transition_work, factor, seg.length)
                 offset = (r - 1) * p
                 @inbounds for jj in 1:p, ii in 1:p
-                    dest[ii, offset + jj] += (ii == jj ? 1.0 : 0.0) - transition_work[ii, jj]
+                    work[ii, offset + jj] += transition_work[ii, jj]
                 end
-                work .= dest
+                copyto!(dest, work)
             end
         end
     end
@@ -999,14 +893,16 @@ function _mvouma_node_design_matrices!(
             child = Int(tree.child_of_edge[edge])
             copyto!(designs[child], designs[node])
             for seg in edge_segments[Int(edge)]
+                iszero(seg.length) && continue
                 r = Int(seg.state)
                 _mvou_transition_from_factor!(transition_work, factors[r], A_decomp, seg.length)
                 mul!(work, transition_work, designs[child])
-                copyto!(designs[child], work)
+                _mvou_mean_increment!(transition_work, factors[r], seg.length)
                 offset = (r - 1) * p
                 @inbounds for j in 1:p, i in 1:p
-                    designs[child][i, offset + j] += (i == j ? 1.0 : 0.0) - transition_work[i, j]
+                    work[i, offset + j] += transition_work[i, j]
                 end
+                copyto!(designs[child], work)
             end
         end
     end

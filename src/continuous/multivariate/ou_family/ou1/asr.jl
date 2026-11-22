@@ -50,47 +50,9 @@ function _mvou1_tree_pruning_asr(
     trait::AbstractMatrix{<:Real},
     fit::MVContinuousOUResult,
 )
-    data = _validate_multivariate_trait(tree, trait)
     fit.success || throw(ArgumentError("mvOU1 ASR requires a successful fit"))
-    p = fit.ntraits
-    size(data, 2) == p || throw(ArgumentError("Trait dimension does not match fit"))
-
-    precalc = _mvou_precalc(
-        tree,
-        _mvou_spec_with_root(
-            :mvOU1;
-            A_decomp = fit.A_decomp,
-            root_mean_mode = fit.root_mean_mode,
-            root_cov_mode = fit.root_cov_mode,
-        ),
-    )
-    bundle = _mvou_asr_bundle(fit)
-    means = _mvou_node_means(tree, bundle, precalc)
-    centered = copy(data)
-    for (i, tip) in enumerate(tree.tip_ids)
-        @views centered[i, :] .-= means[tip]
-    end
-    branch = _mvou_branch_cache(precalc, bundle.A, bundle.Sigma)
-    asr = _mv_recursive_asr(
-        tree,
-        centered,
-        branch.Phi,
-        branch.Q;
-        root_mean = zeros(Float64, p),
-        root_cov = _mvou_root_covariance(precalc, bundle),
-        shift = zeros(p),
-        model = :mvOU1,
-    )
-    asr.success || return asr
-    for (i, node) in enumerate(asr.node_ids)
-        @views asr.estimates[i, :] .+= means[node]
-    end
-    for node in 1:tree.nnodes
-        @views asr.all_node_estimates[node, :] .+= means[node]
-    end
-    for (i, tip) in enumerate(asr.tip_ids)
-        @views asr.tip_estimates[i, :] .+= means[tip]
-    end
-    return asr
+    prep = _mvou_tree_posterior(tree, trait, fit; keep_context = false)
+    return _mv_asr_result(tree, prep.centered, prep.post, fit.model, zeros(prep.p);
+        node_means = prep.node_means)
 end
 

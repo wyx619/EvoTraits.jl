@@ -73,6 +73,8 @@ fit.regime_names
 
 OU1/OUM 的根组合见[单变量指南](continuous_zh.md)。OUMV/OUMA/OUMVA 提供 `:regime + :fixed`。进行受控比较时须保持根设置、参数化与性状尺度一致。
 
+这些 OU 模型的零长度枝两端共享同一个潜在性状向量，不添加过程噪声。可使用不同性状的互补观测。若经零长度枝连通的节点重复观测同一性状，或观测经零长度枝直接约束固定根，联合密度奇异，程序会抛出 `ArgumentError`。
+
 ## OU 响应与 BM 预测性状：mvOUBM
 
 `fit_mvoubm` 将前 `kY` 列作为 OU 响应 Y，其余列作为 BM 预测性状 X。响应最适值通过 `B` 依赖于预测性状，并含 regime 截距。因此列顺序是模型定义的一部分。

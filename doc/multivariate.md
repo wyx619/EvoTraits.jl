@@ -73,6 +73,8 @@ For `fit_mvoum`, commonly used controls include `optimization=:SBPLX_L_BFGS`, `m
 
 OU1/OUM allow the root combinations in the [univariate guide](continuous.md). OUMV/OUMA/OUMVA expose `:regime + :fixed`. Root choices, parameterization and trait scales must be held constant in a controlled comparison.
 
+In these OU models, zero-length branches identify the same latent trait vector without adding process noise. Complementary observations of different traits are allowed. Repeated observations of the same trait in a connected group of zero-length branches, or an observation connected to a fixed root by zero-length branches, give a singular joint density and raise `ArgumentError`.
+
 ## OU responses with BM predictors: mvOUBM
 
 `fit_mvoubm` separates the leading `kY` columns into OU responses Y; the remaining columns are BM predictors X. Response optima depend on predictors through `B`, with regime-specific intercepts. The predictor order is therefore part of the model definition.

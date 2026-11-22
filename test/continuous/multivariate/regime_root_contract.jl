@@ -27,6 +27,19 @@ function _regime_root_fixed(model, tree, data, segments, bundle, theta; kwargs..
     return mvoumva_LL(tree, data, segments, bundle.A_regimes, bundle.Sigma_regimes, theta; kwargs...)
 end
 
+function _regime_dense_kernel(A, Sigma, duration)
+    p = size(A, 1)
+    splits = max(0, ceil(Int, log2(max(1.0, 2duration * opnorm(A, Inf)))))
+    step = ldexp(duration, -splits)
+    E = exp(step * [-A Sigma A; zeros(p, p) A' zeros(p, p); zeros(p, 3p)])
+    F, G = E[1:p, 1:p], E[1:p, 2p+1:3p]
+    V = E[1:p, p+1:2p] * F'
+    for _ in 1:splits
+        V, G, F = F * V * F' + V, F * G + G, F * F
+    end
+    return F, V, G
+end
+
 # Independent dense propagation is restricted to these tiny test trees.
 function _regime_root_dense(tree, data, segments, bundle, mode)
     p = size(data, 2)
@@ -35,7 +48,8 @@ function _regime_root_dense(tree, data, segments, bundle, mode)
     W = zeros(tree.nnodes * p, q)
     C = zeros(tree.nnodes * p, tree.nnodes * p)
     root = block(tree.root)
-    root_columns = (p + 1):2p
+    root_state = Int(first(segments[tree.first_child_edge[tree.root]]).state)
+    root_columns = (p * (root_state - 1) + 1):(p * root_state)
     W[root, root_columns] .= Matrix{Float64}(I, p, p)
     for parent in tree.preorder
         tree.is_tip[parent] && continue
@@ -46,14 +60,11 @@ function _regime_root_dense(tree, data, segments, bundle, mode)
                 r = Int(seg.state)
                 A = isempty(bundle.A_regimes) ? bundle.A : bundle.A_regimes[:, :, r]
                 Sigma = isempty(bundle.Sigma_regimes) ? bundle.Sigma : bundle.Sigma_regimes[:, :, r]
-                F = exp(-A * seg.length)
-                stationary = reshape((kron(Matrix{Float64}(I, p, p), A) +
-                    kron(A, Matrix{Float64}(I, p, p))) \ vec(Sigma), p, p)
-                V = stationary - F * stationary * F'
+                F, V, G = _regime_dense_kernel(A, Sigma, seg.length)
                 Q = F * Q * F' + V
                 Phi = F * Phi
                 design = F * design
-                design[:, ((r - 1) * p + 1):(r * p)] .+= Matrix{Float64}(I, p, p) - F
+                design[:, ((r - 1) * p + 1):(r * p)] .+= G
             end
             W[child, :] .= Phi * W[ancestor, :] + design
             C[child, :] .= Phi * C[ancestor, :]
@@ -86,13 +97,11 @@ function _regime_point_kernel(segments, bundle, from, to, q)
         r = Int(segment.state)
         A = isempty(bundle.A_regimes) ? bundle.A : bundle.A_regimes[:, :, r]
         Sigma = isempty(bundle.Sigma_regimes) ? bundle.Sigma : bundle.Sigma_regimes[:, :, r]
-        exponential = exp(duration * [-A Sigma; zeros(p, p) A'])
-        F = exponential[1:p, 1:p]
-        V = exponential[1:p, (p + 1):end] * F'
+        F, V, G = _regime_dense_kernel(A, Sigma, duration)
         Q = F * Q * F' + V
         Phi = F * Phi
         D = F * D
-        D[:, ((r - 1) * p + 1):(r * p)] .+= Matrix{Float64}(I, p, p) - F
+        D[:, ((r - 1) * p + 1):(r * p)] .+= G
     end
     return (; Phi, Q, D)
 end
@@ -344,4 +353,120 @@ end
         @test_throws ArgumentError estim_node(tree, data, unsupported; edge_segments = segments)
         @test_throws ArgumentError estim_branch_for_simmap(tree, data, unsupported; edge_segments = segments)
     end
+end
+
+function _regime_edge_fixture(tip_length, internal_length)
+    c = tip_length + internal_length
+    right = 0.5 + c
+    tree = mktemp() do path, io
+        write(io, "(((a:$tip_length,b:$tip_length):$internal_length,c:$c):1.2,(d:0.7,(e:0.4,f:0.4):0.3):$right);")
+        close(io)
+        load_tree(path)
+    end
+    segments = [[SimmapSegment(state = r, length = fraction * t)
+        for (r, fraction) in ((2, 0.25), (1, 0.5), (1 + e % 2, 0.25))]
+        for (e, t) in enumerate(tree.edge_length)]
+    by_tip = Dict("a" => (0.8, NaN), "b" => (NaN, 0.4), "c" => (0.2, 0.3),
+        "d" => (1.2, -0.1), "e" => (NaN, 0.9), "f" => (NaN, NaN))
+    data = [by_tip[tip][j] for tip in tree.tip_labels, j in 1:2]
+    return tree, segments, data
+end
+
+@testset "Mapped OU short and zero-length branches" begin
+    for (tip_length, internal_length) in ((0.8, 1e-15), (0.8, 0.0), (0.0, 0.8)),
+        (model, fitter) in ((:mvOUMV, fit_mvoumv), (:mvOUMA, fit_mvouma), (:mvOUMVA, fit_mvoumva)),
+        decomposition in (:cholesky, :diagonal, :decomposable_positive)
+        tree, segments, data = _regime_edge_fixture(tip_length, internal_length)
+        A = decomposition === :cholesky ? [0.81 0.2; 0.2 0.46] :
+            decomposition === :diagonal ? [0.81 0.0; 0.0 0.46] : [0.81 0.2; 0.0 0.46]
+        base = _regime_root_bundle(model, A, [0.58 0.2; 0.2 0.43])
+        A2 = decomposition === :cholesky ? [0.38 -0.15; -0.15 1.08] :
+            decomposition === :diagonal ? [0.38 0.0; 0.0 1.08] : [0.38 0.0; -0.15 1.08]
+        bundle = EvoTraits.MVOUParameterBundle(A = A, Sigma = base.Sigma,
+            A_regimes = isempty(base.A_regimes) ? base.A_regimes : cat(A, A2; dims = 3),
+            Sigma_regimes = base.Sigma_regimes)
+        theta = [1.3 -0.2; -0.3 0.6]
+        oracle = _regime_root_dense(tree, data, segments, bundle, :regime)
+        spec = EvoTraits.mvou_spec(model; A_decomp = decomposition)
+        precalc = EvoTraits._mvou_precalc(tree, spec; edge_segments = segments)
+        prof = EvoTraits._mvou_profile_fixed_mean(tree, data, bundle, precalc, spec)
+        @test prof.success && isapprox(prof.loglik, oracle.loglik; atol = 1e-10)
+        fixed = _regime_root_fixed(model, tree, data, segments, bundle, theta; A_decomp = decomposition)
+        coefficients = vec(collect(theta'))
+        mean = oracle.W * coefficients
+        residual = oracle.response - mean[oracle.observed]
+        ll = -0.5 * (sum(abs2, oracle.factor.L \ residual) + logdet(oracle.factor) + length(residual) * log(2pi))
+        @test fixed.success && isapprox(fixed.loglik, ll; atol = 1e-10)
+        cross = oracle.C[:, oracle.observed]
+        expected = mean + cross * (oracle.factor \ residual)
+        expected_cov = oracle.C - cross * (oracle.factor \ cross')
+        nodes = estim_node(tree, data, fixed; edge_segments = segments)
+        @test nodes.success
+        @test isapprox(nodes.all_node_estimates, permutedims(reshape(expected, 2, :)); atol = 1e-10)
+        for n in 1:tree.nnodes
+            rows = 2n-1:2n
+            @test isapprox(nodes.all_node_covariances[n, :, :], expected_cov[rows, rows]; atol = 1e-10)
+        end
+        if any(iszero, tree.edge_length)
+            branch = estim_branch_for_simmap(tree, data, fixed; edge_segments = segments)
+            @test branch.success
+            for e in findall(iszero, tree.edge_length)
+                parent, child = tree.parent_of_edge[e], tree.child_of_edge[e]
+                @test isapprox(nodes.all_node_estimates[parent, :], nodes.all_node_estimates[child, :]; atol = 1e-12)
+                @test isapprox(nodes.all_node_covariances[parent, :, :], nodes.all_node_covariances[child, :, :]; atol = 1e-12)
+                @test all(i -> branch.midpoint_estimates[i, :] == nodes.all_node_estimates[parent, :],
+                    findall(==(e), branch.edge_ids))
+            end
+        end
+        if iszero(tip_length) && decomposition === :cholesky
+            fit = fitter(tree, data, segments; optimization = :LN_SBPLX, max_iterations = 4)
+            @test fit.success
+            replay = _regime_root_fixed(model, tree, data, segments, EvoTraits._mvou_asr_bundle(fit), fit.theta)
+            @test isapprox(fit.loglik, replay.loglik; atol = 1e-10)
+            invalid = copy(data)
+            invalid[findfirst(==("b"), tree.tip_labels), 1] = 0.81
+            @test_throws ArgumentError _regime_root_fixed(model, tree, invalid, segments, bundle, theta)
+            @test_throws ArgumentError fitter(tree, invalid, segments; max_iterations = 4)
+        end
+    end
+end
+
+@testset "Mapped OU trait-unit invariance and model nesting" begin
+    tree, segments, data = _regime_edge_fixture(0.8, 0.21)
+    A, Sigma = [0.81 0.2; 0.2 0.46], [0.58 0.2; 0.2 0.43]
+    theta = [1.3 -0.2; -0.3 0.6]
+    for model in (:mvOUMV, :mvOUMA, :mvOUMVA)
+        bundle = _regime_root_bundle(model, A, Sigma)
+        fixed = _regime_root_fixed(model, tree, data, segments, bundle, theta)
+        scale = 1e-7
+        scaled = EvoTraits.MVOUParameterBundle(A = A, A_regimes = bundle.A_regimes,
+            Sigma = scale^2 * Sigma, Sigma_regimes = scale^2 * bundle.Sigma_regimes)
+        small = _regime_root_fixed(model, tree, scale .* data, segments, scaled, scale .* theta)
+        @test isapprox(small.loglik + count(!isnan, data) * log(scale), fixed.loglik; atol = 1e-10)
+        for (asr, means, covariances) in (
+            (estim_node, :all_node_estimates, :all_node_covariances),
+            (estim_branch_for_simmap, :midpoint_estimates, :midpoint_covariances))
+            original = asr(tree, data, fixed; edge_segments = segments)
+            result = asr(tree, scale .* data, small; edge_segments = segments)
+            @test original.success && result.success
+            @test isapprox(getproperty(result, means) / scale, getproperty(original, means); atol = 1e-10)
+            @test isapprox(getproperty(result, covariances) / scale^2, getproperty(original, covariances); atol = 1e-10)
+        end
+        model === :mvOUMVA && continue
+        nested = EvoTraits.MVOUParameterBundle(A = A, Sigma = Sigma,
+            A_regimes = model === :mvOUMV ? cat(A, A; dims = 3) : bundle.A_regimes,
+            Sigma_regimes = model === :mvOUMA ? cat(Sigma, Sigma; dims = 3) : bundle.Sigma_regimes)
+        full = _regime_root_fixed(:mvOUMVA, tree, data, segments, nested, theta)
+        @test isapprox(full.loglik, fixed.loglik; atol = 1e-10)
+    end
+end
+
+@testset "Multivariate OU requires both optimization stages to converge" begin
+    objective(x) = (x[1] - 3.5)^2
+    rough = EvoTraits._mvou_optimize_objective(objective, [0.0]; optimization = :LN_SBPLX, max_iterations = 1)
+    @test !EvoTraits._mvou_result_converged(rough)
+    result = EvoTraits._mvou_two_stage_result(objective, [0.0]; rough_iterations = 1,
+        polish_iterations = 20, rel_tol = 1e-6, lower_bounds = nothing)
+    @test result.minimum < 1e-10
+    @test !result.converged
 end

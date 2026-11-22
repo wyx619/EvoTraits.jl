@@ -1,3 +1,29 @@
+struct MVOUWhiteningWorkspace
+    node_factor::Vector{Matrix{Float64}}
+    node_values::Vector{Matrix{Float64}}
+    node_nrows::Vector{Int}
+    node_nexact::Vector{Int}
+    node_exact::Matrix{Int}
+    stack_factor::Matrix{Float64}
+    stack_values::Matrix{Float64}
+    stack_exact::Vector{Int}
+    free_columns::Vector{Int}
+    covariance::Matrix{Float64}
+    product::Matrix{Float64}
+    design::Matrix{Float64}
+    response::Vector{Float64}
+end
+
+function _mvou_whitening_workspace(tree::CompactTree, p::Integer, q::Integer)
+    return MVOUWhiteningWorkspace(
+        [zeros(p, p) for _ in 1:tree.nnodes],
+        [zeros(p, q + 1) for _ in 1:tree.nnodes],
+        zeros(Int, tree.nnodes), zeros(Int, tree.nnodes), zeros(Int, p, tree.nnodes),
+        zeros(2p, p), zeros(2p, q + 1), zeros(Int, 2p), zeros(Int, p),
+        zeros(p, p), zeros(p, p), zeros(tree.ntips * p, q), zeros(tree.ntips * p),
+    )
+end
+
 mutable struct MVOUFixedMeanWorkspace
     designs::Vector{Matrix{Float64}}
     design_work::Matrix{Float64}
@@ -7,46 +33,16 @@ mutable struct MVOUFixedMeanWorkspace
     design_valid::Bool
     edge_Phi::Array{Float64,3}
     edge_Q::Array{Float64,3}
-    edge_Qinv::Array{Float64,3}
-    edge_logdet_Q::Vector{Float64}
-    node_factor::Vector{Matrix{Float64}}
-    node_values::Vector{Matrix{Float64}}
-    node_nrows::Vector{Int}
-    stack_factor::Matrix{Float64}
-    stack_values::Matrix{Float64}
-    covariance::Matrix{Float64}
-    product::Matrix{Float64}
-    design::Matrix{Float64}
-    response::Vector{Float64}
-    centered::Matrix{Float64}
-    likelihood::MVProfileWorkspace
+    whitening::MVOUWhiteningWorkspace
 end
 
 function _mvou_fixed_mean_workspace(tree::CompactTree, p::Integer, q::Integer; nregimes::Integer)
-    likelihood = _mv_profile_workspace(tree, p)
     return MVOUFixedMeanWorkspace(
         [zeros(p, q) for _ in 1:tree.nnodes], zeros(p, q), zeros(p, p),
         zeros(p, p), zeros(p, p, nregimes), false,
-        zeros(p, p, tree.nedges), likelihood.edge_Q,
-        likelihood.edge_Qinv, likelihood.edge_logdet_Q,
-        [zeros(p, p) for _ in 1:tree.nnodes],
-        [zeros(p, q + 1) for _ in 1:tree.nnodes], zeros(Int, tree.nnodes),
-        zeros(2p, p), zeros(2p, q + 1), zeros(p, p), zeros(p, p),
-        zeros(tree.ntips * p, q), zeros(tree.ntips * p), zeros(tree.ntips, p),
-        likelihood,
+        zeros(p, p, tree.nedges), zeros(p, p, tree.nedges),
+        _mvou_whitening_workspace(tree, p, q),
     )
-end
-
-function _mvou_fixed_mean_branches!(ws::MVOUFixedMeanWorkspace, bundle, precalc, spec)
-    args = (ws.edge_Phi, ws.edge_Q, ws.edge_Qinv, ws.edge_logdet_Q, precalc)
-    if spec.model in (:mvOU1, :mvOUM)
-        return _mvou_branch_cache!(args..., bundle.A, bundle.Sigma; chol_work = ws.covariance)
-    elseif spec.model === :mvOUMV
-        return _mvoumv_branch_cache!(args..., bundle.A, bundle.Sigma_regimes; chol_work = ws.covariance)
-    elseif spec.model === :mvOUMA
-        return _mvouma_branch_cache!(args..., bundle.A_regimes, bundle.Sigma; chol_work = ws.covariance)
-    end
-    return _mvoumva_branch_cache!(args..., bundle.A_regimes, bundle.Sigma_regimes; chol_work = ws.covariance)
 end
 
 function _mvou_fixed_mean_designs!(ws::MVOUFixedMeanWorkspace, tree, bundle, precalc)
@@ -64,7 +60,31 @@ function _mvou_fixed_mean_designs!(ws::MVOUFixedMeanWorkspace, tree, bundle, pre
     return ws.designs
 end
 
-function _mvou_mean_emit_rows!(ws::MVOUFixedMeanWorkspace, values, first_row::Int)
+function _mvou_validate_exact_observations(tree, data, precalc)
+    any(iszero, precalc.branch_lengths) || return nothing
+    component = collect(1:tree.nnodes)
+    for parent in tree.preorder
+        tree.is_tip[parent] && continue
+        for edge in tree.first_child_edge[parent]:tree.last_child_edge[parent]
+            if iszero(precalc.branch_lengths[edge])
+                component[tree.child_of_edge[edge]] = component[parent]
+            end
+        end
+    end
+    seen = falses(size(data, 2), tree.nnodes)
+    for (i, tip) in enumerate(tree.tip_ids), j in axes(data, 2)
+        isnan(data[i, j]) && continue
+        node = component[tip]
+        node == tree.root && precalc.root_cov_mode === :fixed &&
+            throw(ArgumentError("A tip observes trait $j at the fixed root through zero-length branches; the joint likelihood is singular"))
+        seen[j, node] &&
+            throw(ArgumentError("Zero-length branches give repeated exact observations of trait $j at node $node; the joint likelihood is singular"))
+        seen[j, node] = true
+    end
+    return nothing
+end
+
+function _mvou_mean_emit_rows!(ws::MVOUWhiteningWorkspace, values, first_row::Int)
     for row in axes(values, 1)
         target = first_row + row
         ws.response[target] = values[row, 1]
@@ -73,79 +93,143 @@ function _mvou_mean_emit_rows!(ws::MVOUFixedMeanWorkspace, values, first_row::In
     return first_row + size(values, 1)
 end
 
-# Orthogonal elimination whitens observations and mean columns together. Node
-# factors have at most p rows; no tip covariance or normal equations are formed.
-function _mvou_whiten_fixed_mean!(ws::MVOUFixedMeanWorkspace, tree, data, branch, root_cov)
-    p = size(data, 2)
-    fill!(ws.node_nrows, 0)
-    nrows = 0
+# The first exact rows have no independent measurement noise.
+function _mvou_row_covariance!(cov, work, R, Q, exact)
+    mul!(work, R, Q)
+    mul!(cov, work, R')
+    for i in exact+1:size(R, 1)
+        cov[i, i] += 1.0
+    end
+    return cov
+end
+
+function _mvou_stage_tip_rows!(ws, tree, data, designs)
+    for (i, tip) in enumerate(tree.tip_ids)
+        R, values = ws.node_factor[tip], ws.node_values[tip]
+        r = 0
+        for j in axes(data, 2)
+            y = data[i, j]
+            isnan(y) && continue
+            r += 1
+            ws.node_exact[r, tip] = j
+            @views fill!(R[r, :], 0.0)
+            R[r, j] = 1.0
+            values[r, 1] = y
+            if designs !== nothing
+                @views values[r, 2:end] .= designs[tip][j, :]
+            end
+        end
+        ws.node_nrows[tip] = ws.node_nexact[tip] = r
+    end
+end
+
+function _mvou_compress_rows!(ws, node, count, nrows)
+    R, values = ws.node_factor[node], ws.node_values[node]
+    F = @view ws.stack_factor[1:count, :]
+    z = @view ws.stack_values[1:count, :]
+    exact = @view ws.stack_exact[1:count]
+    p, k = size(R, 2), 0
+    # Move exact coordinates to the front before orthogonal elimination.
+    if any(!iszero, exact)
+        for row in eachindex(exact)
+            iszero(exact[row]) && continue
+            k += 1
+            exact[k], exact[row] = exact[row], exact[k]
+            if k != row
+                for j in axes(z, 2)
+                    z[k, j], z[row, j] = z[row, j], z[k, j]
+                end
+                for j in axes(F, 2)
+                    F[k, j], F[row, j] = F[row, j], F[k, j]
+                end
+            end
+        end
+    end
+    ws.node_nexact[node] = k
+    @views ws.node_exact[1:k, node] .= exact[1:k]
+    @views copyto!(values[1:k, :], z[1:k, :])
+    @views copyto!(R[1:k, :], F[1:k, :])
+    for j in 1:k, row in k+1:count
+        weight = F[row, exact[j]]
+        for col in axes(z, 2)
+            z[row, col] = muladd(-weight, z[j, col], z[row, col])
+        end
+    end
+    nfree = 0
+    for j in 1:p
+        j in @view(exact[1:k]) && continue
+        nfree += 1
+        ws.free_columns[nfree] = j
+        if nfree != j
+            for i in k+1:count
+                F[i, nfree] = F[i, j]
+            end
+        end
+    end
+    retained = min(count - k, nfree)
+    if retained > 0
+        qrf = qr!(@view F[k+1:count, 1:nfree])
+        lmul!(qrf.Q', @view z[k+1:count, :])
+        rows = k+1:k+retained
+        @views values[rows, :] .= z[rows, :]
+        @views fill!(R[rows, :], 0.0)
+        upper = qrf.R
+        for j in 1:nfree, i in 1:retained
+            R[k+i, ws.free_columns[j]] = upper[i, j]
+        end
+    end
+    ws.node_nrows[node] = k + retained
+    return _mvou_mean_emit_rows!(ws, @view(z[k+retained+1:count, :]), nrows)
+end
+
+# Orthogonal contrasts whiten observations and their mean columns together.
+# Each node passes at most p rows: exact coordinates and noisy residual rows.
+function _mvou_whiten_fixed_mean!(ws::MVOUWhiteningWorkspace, tree, data, branch, precalc, root_cov; designs = nothing)
+    _mvou_stage_tip_rows!(ws, tree, data, designs)
+    nrows, logdet = 0, 0.0
     for node in tree.postorder_internal
         count = 0
         for edge in tree.first_child_edge[node]:tree.last_child_edge[node]
             child = Int(tree.child_of_edge[edge])
-            Phi, Q = @view(branch.Phi[:, :, edge]), @view(branch.Q[:, :, edge])
-            if tree.is_tip[child]
-                tip = ws.likelihood.tip_index[child]
-                observed = findall(!isnan, @view(data[tip, :]))
-                r = length(observed)
-                r == 0 && continue
-                F = @view ws.stack_factor[(count + 1):(count + r), :]
-                values = @view ws.stack_values[(count + 1):(count + r), :]
-                C = @view ws.covariance[1:r, 1:r]
-                for (i, trait) in enumerate(observed)
-                    F[i, :] .= @view Phi[trait, :]
-                    values[i, 1] = data[tip, trait]
-                    values[i, 2:end] .= @view ws.designs[child][trait, :]
-                    for (j, other) in enumerate(observed)
-                        C[i, j] = Q[trait, other]
-                    end
-                end
+            r, k = ws.node_nrows[child], ws.node_nexact[child]
+            r == 0 && continue
+            R = @view ws.node_factor[child][1:r, :]
+            rows = count+1:count+r
+            F, z = @view(ws.stack_factor[rows, :]), @view(ws.stack_values[rows, :])
+            @views copyto!(z, ws.node_values[child][1:r, :])
+            @views fill!(ws.stack_exact[rows], 0)
+            if iszero(precalc.branch_lengths[edge])
+                copyto!(F, R)
+                @views ws.stack_exact[count+1:count+k] .= ws.node_exact[1:k, child]
             else
-                r = ws.node_nrows[child]
-                r == 0 && continue
-                R = @view ws.node_factor[child][1:r, :]
-                F = @view ws.stack_factor[(count + 1):(count + r), :]
-                values = @view ws.stack_values[(count + 1):(count + r), :]
-                C = @view ws.covariance[1:r, 1:r]
-                product = @view ws.product[1:r, :]
-                mul!(product, R, Q)
-                mul!(C, product, transpose(R))
-                for i in 1:r
-                    C[i, i] += 1.0
-                end
+                Phi, Q = @view(branch.Phi[:, :, edge]), @view(branch.Q[:, :, edge])
                 mul!(F, R, Phi)
-                values .= @view ws.node_values[child][1:r, :]
+                C = @view ws.covariance[1:r, 1:r]
+                _mvou_row_covariance!(C, @view(ws.product[1:r, :]), R, Q, k)
+                factor = cholesky!(Symmetric(C))
+                logdet += _mvou_logdet_chol(factor)
+                ldiv!(factor.L, F)
+                ldiv!(factor.L, z)
             end
-            factor = cholesky!(Symmetric(C))
-            ldiv!(factor.L, F)
-            ldiv!(factor.L, values)
             count += r
         end
-        count == 0 && continue
-        F = @view ws.stack_factor[1:count, :]
-        values = @view ws.stack_values[1:count, :]
-        factor = qr!(F)
-        lmul!(adjoint(factor.Q), values)
-        retained = min(count, p)
-        ws.node_nrows[node] = retained
-        @views ws.node_factor[node][1:retained, :] .= factor.R
-        @views ws.node_values[node][1:retained, :] .= values[1:retained, :]
-        nrows = _mvou_mean_emit_rows!(ws, @view(values[(retained + 1):count, :]), nrows)
+        nrows = _mvou_compress_rows!(ws, node, count, nrows)
     end
     root = Int(tree.root)
-    r = ws.node_nrows[root]
-    values = @view ws.node_values[root][1:r, :]
+    r, k = ws.node_nrows[root], ws.node_nexact[root]
+    z = @view ws.stack_values[1:r, :]
+    @views copyto!(z, ws.node_values[root][1:r, :])
     if r > 0 && !iszero(root_cov)
         R = @view ws.node_factor[root][1:r, :]
-        C, product = @view(ws.covariance[1:r, 1:r]), @view(ws.product[1:r, :])
-        mul!(product, R, root_cov)
-        mul!(C, product, transpose(R))
-        for i in 1:r
-            C[i, i] += 1.0
-        end
-        ldiv!(cholesky!(Symmetric(C)).L, values)
+        C = @view ws.covariance[1:r, 1:r]
+        _mvou_row_covariance!(C, @view(ws.product[1:r, :]), R, root_cov, k)
+        factor = cholesky!(Symmetric(C))
+        logdet += _mvou_logdet_chol(factor)
+        ldiv!(factor.L, z)
+    elseif k > 0
+        throw(ArgumentError("Exact observations at a fixed root give a singular joint likelihood"))
     end
-    return _mvou_mean_emit_rows!(ws, values, nrows)
+    return (nrows = _mvou_mean_emit_rows!(ws, z, nrows), logdet = logdet)
 end
 
 function _mvou_profile_fixed_mean(tree, data, bundle, precalc, spec,
@@ -153,38 +237,29 @@ function _mvou_profile_fixed_mean(tree, data, bundle, precalc, spec,
     p = size(data, 2)
     q = _mvou_mean_ncoefficients(spec, p, precalc.nregimes)
     ws = workspace === nothing ? _mvou_fixed_mean_workspace(tree, p, q; nregimes = precalc.nregimes) : workspace
-    branch = _mvou_fixed_mean_branches!(ws, bundle, precalc, spec)
-    _mvou_fixed_mean_designs!(ws, tree, bundle, precalc)
+    branch = _mvou_fill_kernels!(ws.edge_Phi, ws.edge_Q, precalc, _mvou_kernel_blocks(bundle)...)
+    designs = _mvou_fixed_mean_designs!(ws, tree, bundle, precalc)
     root_cov = _mvou_root_covariance(precalc, bundle)
-    nrows = _mvou_whiten_fixed_mean!(ws, tree, data, branch, root_cov)
-    design, response = @view(ws.design[1:nrows, :]), @view(ws.response[1:nrows])
-    if nrows == 0
-        decomposition = svd(zeros(0, q); full = false)
-    else
-        factor = qr!(design)
-        lmul!(adjoint(factor.Q), response)
-        decomposition = svd(Matrix(factor.R); full = false)
-    end
+    white = ws.whitening
+    nrows, logdet = _mvou_whiten_fixed_mean!(white, tree, data, branch, precalc, root_cov; designs)
+    design, response = @view(white.design[1:nrows, :]), @view(white.response[1:nrows])
+    factor = qr!(design)
+    lmul!(factor.Q', response)
+    decomposition = svd(Matrix(factor.R); full = false)
     spectrum = decomposition.S
     threshold = isempty(spectrum) ? 0.0 : sqrt(eps(Float64)) * first(spectrum)
     rank = count(>(threshold), spectrum)
     coefficients = zeros(q)
-    for j in 1:rank
-        projection = dot(@view(decomposition.U[:, j]), @view(response[1:size(decomposition.U, 1)])) / spectrum[j]
-        @views coefficients .+= projection .* decomposition.Vt[j, :]
-    end
-    for (i, tip) in enumerate(tree.tip_ids)
-        @views mul!(ws.centered[i, :], ws.designs[Int(tip)], coefficients)
-        @views ws.centered[i, :] .= data[i, :] .- ws.centered[i, :]
-    end
-    profile = _mv_recursive_profile(tree, ws.centered, branch.Phi, branch.Q;
-        root_mean = zeros(p), root_cov = root_cov, workspace = ws.likelihood,
-        edge_Qinv = branch.Qinv, edge_logdet_Q = branch.logdet_Q)
+    leading = @view response[1:size(decomposition.U, 1)]
+    U = @view decomposition.U[:, 1:rank]
+    projection = U' * leading
+    coefficients .= (@view decomposition.Vt[1:rank, :])' * (projection ./ spectrum[1:rank])
+    mul!(leading, U, projection, -1.0, 1.0)
+    loglik = -0.5 * (sum(abs2, response) + logdet + nrows * log(2pi))
     info = diagnostics ? OUMeanDiagnostics(rank = rank, ncoefficients = q,
         singular_values = copy(spectrum),
         identifiable = [sum(abs2, @view(decomposition.Vt[1:rank, j])) >= 1.0 - 1e-8 for j in 1:q],
         condition_number = rank == q ? first(spectrum) / last(spectrum) : Inf) : nothing
-    return merge(profile, (theta = coefficients[1:(p * precalc.nregimes)],
-        theta0 = nothing,
-        mean_diagnostics = info))
+    return (success = isfinite(loglik), loglik = loglik, theta = coefficients, theta0 = nothing,
+        mean_diagnostics = info)
 end

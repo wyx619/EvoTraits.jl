@@ -181,7 +181,6 @@ function _mv_recursive_asr(
     model::Symbol,
     regression::Union{Nothing, Matrix{Float64}} = nothing,
 )
-    p = size(centered_trait, 2)
     post = _mv_recursive_posterior_cache(
         tree,
         centered_trait,
@@ -190,22 +189,27 @@ function _mv_recursive_asr(
         root_mean = root_mean,
         root_cov = root_cov,
     )
-    post.success || return MVContinuousASRResult(model = model, success = false)
+    return _mv_asr_result(tree, centered_trait, post, model, shift; regression)
+end
 
+function _mv_asr_result(tree, centered_trait, post, model, shift; regression = nothing, node_means = nothing)
+    post.success || return MVContinuousASRResult(model = model, success = false)
+    p = size(centered_trait, 2)
     internal_ids = Int32[node for node in 1:tree.nnodes if !tree.is_tip[node]]
     nint = length(internal_ids)
     estimates = Matrix{Float64}(undef, nint, p)
     node_covariances = Array{Float64, 3}(undef, nint, p, p)
     shift_vec = Vector{Float64}(shift)
-    for (i, node) in enumerate(internal_ids)
-        estimates[i, :] .= post.full_mean[node] .+ shift_vec
-        node_covariances[i, :, :] .= post.full_cov[node]
-    end
     all_node_estimates = Matrix{Float64}(undef, tree.nnodes, p)
     all_node_covariances = Array{Float64, 3}(undef, tree.nnodes, p, p)
     for node in 1:tree.nnodes
-        all_node_estimates[node, :] .= post.full_mean[node] .+ shift_vec
+        offset = node_means === nothing ? shift_vec : node_means[node]
+        all_node_estimates[node, :] .= post.full_mean[node] .+ offset
         all_node_covariances[node, :, :] .= post.full_cov[node]
+    end
+    for (i, node) in enumerate(internal_ids)
+        @views estimates[i, :] .= all_node_estimates[node, :]
+        node_covariances[i, :, :] .= post.full_cov[node]
     end
     tip_ids = Int32.(tree.tip_ids)
     tip_estimates = Matrix{Float64}(undef, tree.ntips, p)
@@ -256,19 +260,7 @@ function _mvou_fixed_LL(
         end
     end
 
-    branch =
-        if family === :mvOU1 || family === :mvOUM
-            _mvou_branch_cache(precalc, bundle.A, bundle.Sigma)
-        elseif family === :mvOUMV
-            _mvoumv_branch_cache(precalc, bundle.A, bundle.Sigma_regimes)
-        elseif family === :mvOUMA
-            _mvouma_branch_cache(precalc, bundle.A_regimes, bundle.Sigma)
-        elseif family === :mvOUMVA
-            _mvoumva_branch_cache(precalc, bundle.A_regimes, bundle.Sigma_regimes)
-        else
-            throw(ArgumentError("Unsupported multivariate OU family $family"))
-        end
-
+    _mvou_validate_exact_observations(tree, data, precalc)
     path_means = _mvou_node_means(tree, bundle, precalc)
 
     centered = copy(data)
@@ -276,16 +268,17 @@ function _mvou_fixed_LL(
         centered[i, :] .-= path_means[Int(tip)]
     end
 
-    return _mv_recursive_profile(
-        tree,
-        centered,
-        branch.Phi,
-        branch.Q;
-        root_mean = zeros(Float64, p),
-        root_cov = _mvou_root_covariance(precalc, bundle),
-        edge_Qinv = branch.Qinv,
-        edge_logdet_Q = branch.logdet_Q,
-    )
+    ws = _mvou_whitening_workspace(tree, p, 0)
+    try
+        branch = _mvou_kernel_cache(precalc, _mvou_kernel_blocks(bundle)...)
+        nrows, logdet = _mvou_whiten_fixed_mean!(ws, tree, centered, branch, precalc,
+            _mvou_root_covariance(precalc, bundle))
+        loglik = -0.5 * (sum(abs2, @view(ws.response[1:nrows])) + logdet + nrows * log(2pi))
+        return (success = isfinite(loglik), loglik = loglik)
+    catch err
+        err isa PosDefException || rethrow()
+        return (success = false, loglik = -Inf)
+    end
 end
 
 

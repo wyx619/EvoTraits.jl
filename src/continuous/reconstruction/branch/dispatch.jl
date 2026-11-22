@@ -30,6 +30,9 @@ function estim_branch_for_simmap(
     bundle = prep.bundle
     node_means = prep.node_means
     p = prep.p
+    kernel = _mvou_prepare_kernels(_mvou_kernel_blocks(bundle)..., fit.A_decomp)
+    theta = reshape(bundle.theta, p, :)
+    work, rotated = zeros(p, p), zeros(p, p)
 
     edge_ids = Int32[]
     parent_nodes = Int32[]
@@ -52,19 +55,12 @@ function estim_branch_for_simmap(
     midpoint_covariances = Vector{Matrix{Float64}}()
     end_covariances = Vector{Matrix{Float64}}()
 
+    tree_height = maximum(tree.dist_from_root[tree.tip_ids])
     for edge in 1:tree.nedges
         parent = Int(tree.parent_of_edge[edge])
         child = Int(tree.child_of_edge[edge])
-        segments = edge_segments[edge]
-        start_node_mean = prep.raw_means[parent]
-        kernel_cache = _mvou_edge_kernel_cache(
-            fit.model,
-            bundle,
-            segments,
-            p;
-            A_decomp = fit.A_decomp,
-        )
-        mean_prefix = _mvou_edge_mean_prefix_cache(fit.model, start_node_mean, bundle, segments)
+        segments = prep.precalc.edge_segments[edge]
+        kernel_cache = _mvou_edge_kernel_cache(kernel, segments, prep.raw_means[parent], theta, work, rotated)
         cum = 0.0
         for seg_idx in eachindex(segments)
             seg = segments[seg_idx]
@@ -72,89 +68,50 @@ function estim_branch_for_simmap(
             seg_end = cum + seg.length
             seg_mid = 0.5 * (seg_start + seg_end)
             root_dist = tree.dist_from_root[parent]
-            tree_height = maximum(tree.dist_from_root[tree.tip_ids])
 
             local function _point(frac::Float64)
                 # Endpoints use the same conditioned states as node ASR.
-                if seg_idx == 1 && frac == 0.0
+                split_len = clamp(frac, 0.0, 1.0) * seg.length
+                if iszero(seg_start + split_len)
                     return (success = true, mean = post.full_mean[parent] + node_means[parent], cov = post.full_cov[parent])
                 elseif seg_idx == length(segments) && frac == 1.0
                     return (success = true, mean = post.full_mean[child] + node_means[child], cov = post.full_cov[child])
                 end
-                split_len = clamp(frac, 0.0, 1.0) * seg.length
                 remain_len = seg.length - split_len
-                prefix_kernel =
-                    split_len <= 0.0 ?
-                    kernel_cache.prefix[seg_idx] :
-                    _mv_kernel_compose(
-                        kernel_cache.prefix[seg_idx],
-                        _mvou_single_segment_kernel(
-                            fit.model,
-                            bundle,
-                            SimmapSegment(state = seg.state, length = split_len),
-                            p,
-                            A_decomp = fit.A_decomp,
-                        ),
-                    )
-                suffix_kernel =
-                    remain_len <= 0.0 ?
-                    kernel_cache.suffix[seg_idx + 1] :
-                    _mv_kernel_compose(
-                        _mvou_single_segment_kernel(
-                            fit.model,
-                            bundle,
-                            SimmapSegment(state = seg.state, length = remain_len),
-                            p,
-                            A_decomp = fit.A_decomp,
-                        ),
-                        kernel_cache.suffix[seg_idx + 1],
-                    )
+                part = frac == 1.0 ? kernel_cache.segment_kernel[seg_idx] :
+                    _mvou_single_segment_kernel(kernel, seg.state, split_len, work, rotated)
+                prefix_kernel = iszero(split_len) ? kernel_cache.prefix[seg_idx] :
+                    _mv_kernel_compose(kernel_cache.prefix[seg_idx], part)
+                rest = frac == 0.0 ? kernel_cache.segment_kernel[seg_idx] :
+                    _mvou_single_segment_kernel(kernel, seg.state, remain_len, work, rotated)
+                suffix_kernel = iszero(remain_len) ? kernel_cache.suffix[seg_idx + 1] :
+                    _mv_kernel_compose(rest, kernel_cache.suffix[seg_idx + 1])
                 forward = _mvou_edge_predict_to_child(
                     post.edge_context_mean[edge],
                     post.edge_context_cov[edge],
                     prefix_kernel.Phi,
                     prefix_kernel.Q,
                 )
-                backward =
-                    tree.is_tip[child] ?
-                    _mvou_observation_info_to_parent(
-                        @view(prep.centered[post.tip_index[child], :]),
-                        suffix_kernel.Phi,
-                        suffix_kernel.Q,
-                    ) :
-                    maximum(abs, suffix_kernel.Q) <= 1e-12 && maximum(abs, suffix_kernel.Phi - Matrix{Float64}(I, p, p)) <= 1e-12 ?
-                    (
-                        success = true,
-                        precision = post.precision[child],
-                        linear = post.linear[child],
-                        logconst = post.logconst[child],
-                    ) :
-                    _mvou_info_to_parent(
-                        post.precision[child],
-                        post.linear[child],
-                        post.logconst[child],
-                        suffix_kernel.Phi,
-                        suffix_kernel.Q,
-                    )
-                backward.success || return (success = false, mean = zeros(Float64, p), cov = zeros(Float64, p, p))
-                combined = _mvou_context_with_info(forward.mean, forward.cov, backward.precision, backward.linear)
-                eval_mean =
-                    split_len <= 0.0 ?
-                    mean_prefix[seg_idx] :
-                    _mvou_segment_eval_mean(
-                        fit.model,
-                        mean_prefix[seg_idx],
-                        bundle,
-                        SimmapSegment[SimmapSegment(state = seg.state, length = split_len)],
-                    )
+                combined = try
+                    backward = _mvou_rows_to_parent(_mvou_node_rows(post.whitening, child),
+                        suffix_kernel.Phi, suffix_kernel.Q, iszero(suffix_kernel.Q))
+                    _mvou_condition_rows(forward.mean, forward.cov, backward)
+                catch err
+                    err isa PosDefException || rethrow()
+                    return (success = false, mean = zeros(Float64, p), cov = zeros(Float64, p, p))
+                end
+                eval_mean = frac == 1.0 ? kernel_cache.means[seg_idx + 1] :
+                    _mvou_segment_eval_mean(kernel, kernel_cache.means[seg_idx], theta, seg.state, split_len, part.Phi)
                 if fit.root_mean_mode === :stationary
                     t = root_dist + seg_start + split_len
-                    denom = vec(sum(Matrix{Float64}(I, p, p) - _mvou_transition(bundle.A, t); dims = 2))
+                    factor = kernel.factors[1]
+                    _mvou_transition_from_factor!(work, factor, kernel.decomp, t)
+                    denom = vec(sum(_mvou_mean_increment!(work, factor, t); dims = 2))
                     all(x -> isfinite(x) && !iszero(x), denom) ||
                         throw(DomainError(denom, "OU normalized mean design has an undefined row sum"))
                     eval_mean = eval_mean ./ denom
                 end
-                return (success = combined.success, mean = combined.mean .+ eval_mean, cov = combined.cov)
+                return (success = true, mean = combined.mean .+ eval_mean, cov = combined.cov)
             end
 
             start_post = _point(0.0)

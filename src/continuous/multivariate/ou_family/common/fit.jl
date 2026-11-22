@@ -905,7 +905,7 @@ function _mvou_two_stage_result(
     return MVOUCompositeOptResult(
         minimizer = Vector{Float64}(_mvou_result_minimizer(best)),
         minimum = min(rough_min, polish_min),
-        converged = _mvou_result_converged(rough) || _mvou_result_converged(polish),
+        converged = _mvou_result_converged(rough) && _mvou_result_converged(polish),
         iterations = _mvou_result_iterations(rough) + _mvou_result_iterations(polish),
         f_calls = _mvou_result_f_calls(rough) + _mvou_result_f_calls(polish),
     )
@@ -1135,6 +1135,7 @@ function _fit_mvou_recursive(
 )
     data = _validate_multivariate_trait(tree, trait)
     precalc = _mvou_precalc(tree, spec; edge_segments = edge_segments)
+    _mvou_validate_exact_observations(tree, data, precalc)
     built = _mvou_build_objective(tree, data, spec, precalc)
     candidates =
         if _mvou_profiles_theta(spec)

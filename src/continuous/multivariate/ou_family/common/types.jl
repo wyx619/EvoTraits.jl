@@ -644,9 +644,13 @@ function _mvou_validate_edge_segments(
         isempty(segs) && throw(ArgumentError("edge_segments[$edge] is empty"))
         total = 0.0
         for seg in segs
+            seg.state > 0 && isfinite(seg.length) && seg.length >= 0.0 ||
+                throw(ArgumentError("edge_segments[$edge] contains an invalid regime or duration"))
             total += Float64(seg.length)
             nregimes = max(nregimes, Int(seg.state))
         end
+        tree.edge_length[edge] > 0.0 && iszero(total) &&
+            throw(ArgumentError("edge_segments[$edge] has zero duration on a positive-length branch"))
         if !(isapprox(total, tree.edge_length[edge]; atol = 1e-8) || _mvou_allow_zero_internal_edge_mismatch(tree, edge, total; atol = 1e-8))
             throw(ArgumentError("edge_segments[$edge] lengths do not sum to branch length"))
         end
@@ -699,8 +703,16 @@ function _mvou_build_precalc(
     checked = _mvou_validate_edge_segments(tree, edge_segments)
     branch_lengths = Float64.(tree.edge_length)
     segments = [copy(v) for v in checked.edge_segments]
-    if !isempty(segments)
+    if spec.model === :mvOUBM && !isempty(segments)
         _mvou_regularize_zero_length_internal_edges!(tree, branch_lengths, segments)
+    else
+        for edge in eachindex(segments)
+            iszero(branch_lengths[edge]) || continue
+            # Keep the mapped states but discard tolerated rounding residue.
+            for i in eachindex(segments[edge])
+                segments[edge][i] = SimmapSegment(state = segments[edge][i].state, length = 0.0)
+            end
+        end
     end
     return MVOUPrecalc(
         branch_lengths = branch_lengths,

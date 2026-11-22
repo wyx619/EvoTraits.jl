@@ -1,48 +1,7 @@
-function _mvou_segments_kernel(
-    model::Symbol,
-    bundle::MVOUParameterBundle,
-    segments::Vector{SimmapSegment},
-    ;
-    A_decomp::Symbol = :cholesky,
-)
-    p = isempty(bundle.A) ? size(bundle.A_regimes, 1) : size(bundle.A, 1)
-    isempty(segments) && return _mvou_empty_kernel(p)
-
-    if model === :mvOUM || model === :mvOU1
-        precalc = MVOUPrecalc(branch_lengths = Float64[sum(seg.length for seg in segments)], A_decomp = A_decomp)
-        branch = _mvou_branch_cache(precalc, bundle.A, bundle.Sigma)
-        return (Phi = branch.Phi[:, :, 1], Q = branch.Q[:, :, 1])
-    elseif model === :mvOUMV
-        precalc = MVOUPrecalc(branch_lengths = Float64[sum(seg.length for seg in segments)], edge_segments = [segments], nregimes = size(bundle.Sigma_regimes, 3), A_decomp = A_decomp)
-        branch = _mvoumv_branch_cache(precalc, bundle.A, bundle.Sigma_regimes)
-        return (Phi = branch.Phi[:, :, 1], Q = branch.Q[:, :, 1])
-    elseif model === :mvOUMA
-        precalc = MVOUPrecalc(branch_lengths = Float64[sum(seg.length for seg in segments)], edge_segments = [segments], nregimes = size(bundle.A_regimes, 3), A_decomp = A_decomp)
-        branch = _mvouma_branch_cache(precalc, bundle.A_regimes, bundle.Sigma)
-        return (Phi = branch.Phi[:, :, 1], Q = branch.Q[:, :, 1])
-    elseif model === :mvOUMVA
-        precalc = MVOUPrecalc(branch_lengths = Float64[sum(seg.length for seg in segments)], edge_segments = [segments], nregimes = size(bundle.A_regimes, 3), A_decomp = A_decomp)
-        branch = _mvoumva_branch_cache(precalc, bundle.A_regimes, bundle.Sigma_regimes)
-        return (Phi = branch.Phi[:, :, 1], Q = branch.Q[:, :, 1])
-    end
-
-    throw(ArgumentError("Unsupported multivariate OU branch kernel model $model"))
-end
-
-function _mvou_segment_eval_mean(
-    model::Symbol,
-    start_mean::AbstractVector{<:Real},
-    bundle::MVOUParameterBundle,
-    segments::Vector{SimmapSegment},
-)
-    theta_matrix = reshape(bundle.theta, length(start_mean), :)
-    if model === :mvOUM || model === :mvOUMV || model === :mvOU1
-        return _mvou_edge_regime_mean(start_mean, bundle.A, theta_matrix, segments)
-    elseif model === :mvOUMA || model === :mvOUMVA
-        return _mvouma_edge_regime_mean(start_mean, bundle.A_regimes, theta_matrix, segments)
-    end
-
-    throw(ArgumentError("Unsupported multivariate OU branch mean model $model"))
+function _mvou_segment_eval_mean(kernel, start_mean, theta, state, duration, Phi)
+    iszero(duration) && return start_mean
+    increment = _mvou_mean_increment!(copy(Phi), _mvou_regime_factor(kernel, state), duration)
+    return Phi * start_mean + increment * (@view theta[:, state])
 end
 
 function _mvou_asr_bundle(fit::MVContinuousOUResult)
@@ -78,87 +37,36 @@ function _mvou_asr_bundle(fit::MVContinuousOUResult)
     throw(ArgumentError("Unsupported multivariate OU ASR model $(fit.model)"))
 end
 
-function _mvou_asr_node_means(
-    tree::CompactTree,
-    fit::MVContinuousOUResult,
-    bundle::MVOUParameterBundle,
-    edge_segments::Vector{Vector{SimmapSegment}},
-    root_regime::Integer,
-)
-    precalc = MVOUPrecalc(
-        edge_segments = fit.model === :mvOU1 ? Vector{Vector{SimmapSegment}}() : edge_segments,
-        nregimes = fit.nregimes,
-        root_regime = Int(root_regime),
-        A_decomp = fit.A_decomp,
-        root_mean_mode = fit.root_mean_mode,
-    )
-    return _mvou_node_means(tree, bundle, precalc)
+function _mvou_single_segment_kernel(kernel, state, duration, work, rotated)
+    p = size(work, 1)
+    iszero(duration) && return _mvou_empty_kernel(p)
+    factor = _mvou_regime_factor(kernel, state)
+    Phi, Q = zeros(p, p), zeros(p, p)
+    _mvou_transition_from_factor!(Phi, factor, kernel.decomp, duration)
+    diffusion = kernel.diffusion[kernel.shared_A && kernel.shared_Sigma ? 1 : state]
+    _mvou_segment_cov!(Q, factor, diffusion, Phi, duration, work, rotated)
+    return (Phi = Phi, Q = (Q + Q') / 2)
 end
 
-function _mvou_asr_branch_cache(
-    fit::MVContinuousOUResult,
-    precalc::MVOUPrecalc,
-)
-    if fit.model === :mvOU1 || fit.model === :mvOUM
-        return _mvou_branch_cache(precalc, fit.A[:, :, 1], fit.Sigma[:, :, 1])
-    elseif fit.model === :mvOUMV
-        return _mvoumv_branch_cache(precalc, fit.A[:, :, 1], fit.Sigma)
-    elseif fit.model === :mvOUMA
-        return _mvouma_branch_cache(precalc, fit.A, fit.Sigma[:, :, 1])
-    elseif fit.model === :mvOUMVA
-        return _mvoumva_branch_cache(precalc, fit.A, fit.Sigma)
-    end
-    throw(ArgumentError("Unsupported multivariate OU ASR model $(fit.model)"))
-end
-
-function _mvou_single_segment_kernel(
-    model::Symbol,
-    bundle::MVOUParameterBundle,
-    seg::SimmapSegment,
-    p::Integer;
-    A_decomp::Symbol = :cholesky,
-)
-    seg.length <= 0.0 && return _mvou_empty_kernel(p)
-    return _mvou_segments_kernel(model, bundle, SimmapSegment[seg]; A_decomp = A_decomp)
-end
-
-function _mvou_edge_kernel_cache(
-    model::Symbol,
-    bundle::MVOUParameterBundle,
-    segments::Vector{SimmapSegment},
-    p::Integer,
-    ;
-    A_decomp::Symbol = :cholesky,
-)
+function _mvou_edge_kernel_cache(kernel, segments, start_mean, theta, work, rotated)
+    p = length(start_mean)
     nseg = length(segments)
-    segment_kernel = Vector{NamedTuple{(:Phi, :Q), Tuple{Matrix{Float64}, Matrix{Float64}}}}(undef, nseg)
-    prefix = Vector{NamedTuple{(:Phi, :Q), Tuple{Matrix{Float64}, Matrix{Float64}}}}(undef, nseg + 1)
-    suffix = Vector{NamedTuple{(:Phi, :Q), Tuple{Matrix{Float64}, Matrix{Float64}}}}(undef, nseg + 1)
-    prefix[1] = _mvou_empty_kernel(p)
-    for i in 1:nseg
-        segment_kernel[i] = _mvou_single_segment_kernel(model, bundle, segments[i], p; A_decomp = A_decomp)
+    empty_kernel = _mvou_empty_kernel(p)
+    segment_kernel = Vector{typeof(empty_kernel)}(undef, nseg)
+    prefix = Vector{typeof(empty_kernel)}(undef, nseg + 1)
+    suffix = similar(prefix)
+    means = Vector{Vector{Float64}}(undef, nseg + 1)
+    prefix[1], means[1] = empty_kernel, start_mean
+    for (i, seg) in enumerate(segments)
+        segment_kernel[i] = _mvou_single_segment_kernel(kernel, seg.state, seg.length, work, rotated)
         prefix[i + 1] = _mv_kernel_compose(prefix[i], segment_kernel[i])
+        means[i + 1] = _mvou_segment_eval_mean(kernel, means[i], theta, seg.state, seg.length, segment_kernel[i].Phi)
     end
-    suffix[nseg + 1] = _mvou_empty_kernel(p)
+    suffix[nseg + 1] = empty_kernel
     for i in nseg:-1:1
         suffix[i] = _mv_kernel_compose(segment_kernel[i], suffix[i + 1])
     end
-    return (segment = segment_kernel, prefix = prefix, suffix = suffix)
-end
-
-function _mvou_edge_mean_prefix_cache(
-    model::Symbol,
-    start_mean::AbstractVector{<:Real},
-    bundle::MVOUParameterBundle,
-    segments::Vector{SimmapSegment},
-)
-    nseg = length(segments)
-    means = Vector{Vector{Float64}}(undef, nseg + 1)
-    means[1] = Vector{Float64}(start_mean)
-    for i in 1:nseg
-        means[i + 1] = _mvou_segment_eval_mean(model, means[i], bundle, SimmapSegment[segments[i]])
-    end
-    return means
+    return (; segment_kernel, prefix, suffix, means)
 end
 
 function _mvou_branch_posterior(
@@ -167,40 +75,14 @@ function _mvou_branch_posterior(
     fit::MVContinuousOUResult;
     edge_segments::Vector{Vector{SimmapSegment}},
 )
-    data = _validate_multivariate_trait(tree, trait)
-    p = size(data, 2)
-    spec = _mvou_spec_with_root(
-        fit.model;
-        A_decomp = fit.A_decomp,
-        root_mean_mode = fit.root_mean_mode,
-        root_cov_mode = fit.root_cov_mode,
-    )
-    precalc = _mvou_precalc(tree, spec; edge_segments = edge_segments)
-    bundle = _mvou_asr_bundle(fit)
-    node_means = _mvou_asr_node_means(tree, fit, bundle, edge_segments, precalc.root_regime)
-
-    centered = copy(data)
-    for (i, tip) in enumerate(tree.tip_ids)
-        centered[i, :] .-= node_means[Int(tip)]
-    end
-
-    branch = _mvou_asr_branch_cache(fit, precalc)
-    post = _mv_recursive_posterior_cache(
-        tree,
-        centered,
-        branch.Phi,
-        branch.Q;
-        root_mean = zeros(Float64, p),
-        root_cov = _mvou_root_covariance(precalc, bundle),
-    )
-    post.success || return (success = false,)
+    prep = _mvou_tree_posterior(tree, trait, fit; edge_segments, keep_context = true)
+    prep.success || return prep
     raw_means = if fit.root_mean_mode === :stationary
-        raw = MVOUPrecalc(edge_segments = edge_segments, nregimes = fit.nregimes,
-            root_regime = precalc.root_regime, A_decomp = fit.A_decomp, root_mean_mode = :stationary_design)
-        _mvou_node_means(tree, bundle, raw)
+        raw = MVOUPrecalc(edge_segments = prep.precalc.edge_segments, nregimes = fit.nregimes,
+            root_regime = prep.precalc.root_regime, A_decomp = fit.A_decomp, root_mean_mode = :stationary_design)
+        _mvou_node_means(tree, prep.bundle, raw)
     else
-        node_means
+        prep.node_means
     end
-    return (success = true, post = post, bundle = bundle, node_means = node_means, raw_means = raw_means,
-        precalc = precalc, p = p, centered = centered)
+    return merge(prep, (; raw_means))
 end
