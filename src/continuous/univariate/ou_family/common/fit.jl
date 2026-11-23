@@ -8,17 +8,26 @@ function _ou_fit(
     rel_tol::Float64 = 1e-6,
     n_starts::Integer = 0,
     random_seed = nothing,
+    upper_bound::Union{Nothing,Real} = nothing,
 )
     _validate_ou_root_mean_mode(spec.root_mean_mode)
     rough > 0 || throw(ArgumentError("rough must be positive"))
     polish > 0 || throw(ArgumentError("polish must be positive"))
+    upper = if upper_bound === nothing
+        nothing
+    else
+        limit = Float64(upper_bound)
+        floor = spec.model === :OU1 ? exp(_OU1_LOG_PARAMETER_LOWER) : 1e-8
+        isfinite(limit) && limit > floor ||
+            throw(ArgumentError("upper_bound must be finite and greater than the parameter lower bound ($floor)"))
+        limit
+    end
     tr = _validate_univariate_trait_allow_missing(tree, trait)
     _validate_binary_tree(tree)
     _validate_ultrametric_tree(tree)
 
     nregimes = cache === nothing ? 1 : cache.nregimes
 
-    # OU1 retains its existing geiger-compatible parameter bounds and starts.
     if spec.model === :OU1
         return _ou1_profiled_fit(
             tree,
@@ -30,36 +39,38 @@ function _ou_fit(
             root_mean_mode = spec.root_mean_mode,
             n_starts = n_starts,
             random_seed = random_seed,
+            upper_bound = upper,
         )
     end
 
     init = _ou_initial_params(spec, nregimes; tree = tree, trait = tr)
     context = _ou_prepare_context(tree, tr, spec, cache)
-    return _ou_profiled_fit(context, init; rough, polish, rel_tol, n_starts, random_seed)
+    return _ou_profiled_fit(context, init; rough, polish, rel_tol, n_starts, random_seed, upper_bound = upper)
 end
 
 const _OU1_LOG_PARAMETER_LOWER = -500.0
 const _OU1_LOG_ALPHA_UPPER = 5.0
 const _OU1_LOG_SIGMA2_UPPER = 7.0
 
-function _ou1_profiled_candidates(trait::AbstractVector{<:Real}; n_starts::Integer = 0, random_seed = nothing)
+function _ou1_profiled_candidates(trait::AbstractVector{<:Real}; n_starts::Integer = 0, random_seed = nothing,
+    alpha_log_upper::Float64 = _OU1_LOG_ALPHA_UPPER, sigma_log_upper::Float64 = _OU1_LOG_SIGMA2_UPPER)
     observed = filter(!isnan, Float64.(trait))
     observed_var = max(var(observed), 1e-8)
-    alpha_logs = [-8.0, -4.0, -1.0, 0.0, _OU1_LOG_ALPHA_UPPER]
+    alpha_logs = (-8.0, -4.0, -1.0, 0.0, alpha_log_upper)
     sigma_scales = [-1.0, 0.0, 1.0]
     candidates = Vector{Float64}[]
     for alpha_log in alpha_logs
         for sigma_scale in sigma_scales
             sigma_log = log(observed_var) + sigma_scale * log(10.0)
-            push!(candidates, [alpha_log, clamp(sigma_log, _OU1_LOG_PARAMETER_LOWER, _OU1_LOG_SIGMA2_UPPER)])
+            push!(candidates, [min(alpha_log, alpha_log_upper), clamp(sigma_log, _OU1_LOG_PARAMETER_LOWER, sigma_log_upper)])
         end
     end
     nstructured = length(candidates)
     return _ou_append_random_starts!(candidates, n_starts, random_seed) do rng
         center = candidates[rand(rng, 1:nstructured)]
         [
-            clamp(center[1] + 1.5 * randn(rng), _OU1_LOG_PARAMETER_LOWER, _OU1_LOG_ALPHA_UPPER),
-            clamp(center[2] + 1.5 * randn(rng), _OU1_LOG_PARAMETER_LOWER, _OU1_LOG_SIGMA2_UPPER),
+            clamp(center[1] + 1.5 * randn(rng), _OU1_LOG_PARAMETER_LOWER, alpha_log_upper),
+            clamp(center[2] + 1.5 * randn(rng), _OU1_LOG_PARAMETER_LOWER, sigma_log_upper),
         ]
     end
 end
@@ -74,29 +85,36 @@ function _ou1_profiled_fit(
     root_mean_mode::Symbol = :regime,
     n_starts::Integer = 0,
     random_seed = nothing,
+    upper_bound::Union{Nothing,Float64} = nothing,
 )
     _validate_ou_root_mean_mode(root_mean_mode)
+    log_upper = upper_bound === nothing ? nothing : log(upper_bound)
+    alpha_log_upper = something(log_upper, _OU1_LOG_ALPHA_UPPER)
+    sigma_log_upper = something(log_upper, _OU1_LOG_SIGMA2_UPPER)
+    cap = something(upper_bound, Inf)
+    rates(par) = (
+        min(exp(clamp(Float64(par[1]), _OU1_LOG_PARAMETER_LOWER, alpha_log_upper)), cap),
+        min(exp(clamp(Float64(par[2]), _OU1_LOG_PARAMETER_LOWER, sigma_log_upper)), cap),
+    )
     objective = function (par)
-        alpha_log = clamp(Float64(par[1]), _OU1_LOG_PARAMETER_LOWER, _OU1_LOG_ALPHA_UPPER)
-        sigma_log = clamp(Float64(par[2]), _OU1_LOG_PARAMETER_LOWER, _OU1_LOG_SIGMA2_UPPER)
-        prof = _ou1_profiled_likelihood(tree, trait, exp(alpha_log), exp(sigma_log); root_cov_mode = root_cov_mode)
+        alpha, sigma2 = rates(par)
+        prof = _ou1_profiled_likelihood(tree, trait, alpha, sigma2; root_cov_mode = root_cov_mode)
         return prof.success ? -prof.loglik : Inf
     end
 
     result = _continuous_two_stage_multistart_serial(
         objective,
-        _ou1_profiled_candidates(trait; n_starts, random_seed);
+        _ou1_profiled_candidates(trait; n_starts, random_seed, alpha_log_upper, sigma_log_upper);
         max_iterations = rough,
         polish_iterations = polish,
         rel_tol = rel_tol,
         lower_bounds = [_OU1_LOG_PARAMETER_LOWER, _OU1_LOG_PARAMETER_LOWER],
+        upper_bounds = log_upper === nothing ? nothing : [log_upper, log_upper],
     )
 
-    minimizer = _continuous_result_minimizer(result)
-    alpha_log = clamp(Float64(minimizer[1]), _OU1_LOG_PARAMETER_LOWER, _OU1_LOG_ALPHA_UPPER)
-    sigma_log = clamp(Float64(minimizer[2]), _OU1_LOG_PARAMETER_LOWER, _OU1_LOG_SIGMA2_UPPER)
-    fixed_profile = _ou1_profiled_likelihood(tree, trait, exp(alpha_log), exp(sigma_log); root_cov_mode = root_cov_mode)
-    fixed_bundle = OUParameterBundle(theta = [fixed_profile.theta], alpha = [exp(alpha_log)], sigma2 = [exp(sigma_log)])
+    alpha, sigma2 = rates(_continuous_result_minimizer(result))
+    fixed_profile = _ou1_profiled_likelihood(tree, trait, alpha, sigma2; root_cov_mode = root_cov_mode)
+    fixed_bundle = OUParameterBundle(theta = [fixed_profile.theta], alpha = [alpha], sigma2 = [sigma2])
     return (bundle = fixed_bundle, profile = fixed_profile, result = result, nregimes = 1)
 end
 

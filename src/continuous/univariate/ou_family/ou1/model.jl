@@ -58,6 +58,10 @@ For each start, `rough` limits coarse-search evaluations (default: 300) and
 `polish` limits refinement iterations (default: 60).
 `n_starts` adds random starts to the built-in candidates (default: zero).
 Set `random_seed` to reproduce the random starts.
+
+`upper_bound` optionally sets a shared upper limit for all `alpha` and
+`sigma2` values. The default `nothing` retains the built-in OU1 caps.
+With a supplied limit, `polish` counts evaluations of the bounded optimizer.
 """
 function fit_ou1(
     tree::CompactTree,
@@ -67,6 +71,7 @@ function fit_ou1(
     rel_tol::Float64 = 1e-5,
     n_starts::Integer = 0,
     random_seed = nothing,
+    upper_bound::Union{Nothing,Real} = nothing,
     root_mean_mode::Symbol = :regime,
     root_cov_mode::Symbol = :fixed,
     trait_name = nothing,
@@ -81,6 +86,7 @@ function fit_ou1(
         rel_tol = rel_tol,
         n_starts = n_starts,
         random_seed = random_seed,
+        upper_bound = upper_bound,
     )
     theta = fit.bundle.theta[1]
     nparams = _ou_nparams(spec, 1)

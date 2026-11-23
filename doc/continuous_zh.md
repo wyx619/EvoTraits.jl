@@ -48,7 +48,7 @@ oum = fit_oum(tree, y, sim;
     rough = 1000, polish = 100, rel_tol = 1e-6,
     root_mean_mode = :regime, root_cov_mode = :fixed)
 oumva = fit_oumva(tree, y, sim;
-    rough = 2000, polish = 500, rel_tol = 1e-6)
+    rough = 2000, polish = 500, upper_bound = 10.0, rel_tol = 1e-6)
 oumva.theta_regimes
 oumva.alpha_regimes
 oumva.sigma2
@@ -57,7 +57,9 @@ oumva.regime_names
 
 `tree`、`y`、`sim` 须按 [SIMMAP 指南](simmap_zh.md)保持一致。五种单变量 OU 拟合均支持 `n_starts`，用于在内置结构化候选之外追加随机起点。默认 `n_starts=0`，仅使用内置候选；设置 `random_seed` 可复现随机起点。
 
-`rough` 控制每个起点的粗搜索函数评估上限，`polish` 控制 L-BFGS 精调迭代上限。默认预算（粗搜／精调）为 OU1 `300/60`、OUM `500/100`、OUMV 和 OUMA `600/100`、OUMVA `800/100`。
+`rough` 控制每个起点的粗搜索函数评估上限，`polish` 默认控制 L-BFGS 精调迭代上限。默认预算（粗搜／精调）为 OU1 `300/60`、OUM `500/100`、OUMV 和 OUMA `600/100`、OUMVA `800/100`。
+
+五种拟合都支持 `upper_bound`。传入一个大于模型下界的有限数值，可同时限制各 regime 的 `alpha` 和 `sigma2`，不限制 `theta`，也不影响固定参数似然。此时 `polish` 按有界 L-BFGS 的目标函数评估次数计数，不含数值差分探测。默认 `nothing` 保留 OU1 的内置上界（分别为 `exp(5)` 和 `exp(7)`）；其余单变量 OU 模型默认没有固定上界。
 
 ## 根均值与根协方差是两件事
 

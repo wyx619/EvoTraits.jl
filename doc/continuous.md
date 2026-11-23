@@ -48,7 +48,7 @@ oum = fit_oum(tree, y, sim;
     rough = 1000, polish = 100, rel_tol = 1e-6,
     root_mean_mode = :regime, root_cov_mode = :fixed)
 oumva = fit_oumva(tree, y, sim;
-    rough = 2000, polish = 500, rel_tol = 1e-6)
+    rough = 2000, polish = 500, upper_bound = 10.0, rel_tol = 1e-6)
 oumva.theta_regimes
 oumva.alpha_regimes
 oumva.sigma2
@@ -57,7 +57,9 @@ oumva.regime_names
 
 The inputs `tree`, `y` and `sim` must be aligned as described in [SIMMAP](simmap.md). In all five univariate OU fits, `n_starts` adds random starts to the built-in structured candidates. The default `n_starts=0` uses only the built-in candidates. Set `random_seed` for reproducible random starts.
 
-`rough` limits coarse-search function evaluations per start, while `polish` limits L-BFGS refinement iterations per start. Defaults are `300/60` for OU1, `500/100` for OUM, `600/100` for OUMV and OUMA, and `800/100` for OUMVA.
+`rough` limits coarse-search function evaluations per start, while `polish` limits L-BFGS refinement iterations per start by default. Defaults are `300/60` for OU1, `500/100` for OUM, `600/100` for OUMV and OUMA, and `800/100` for OUMVA.
+
+In all five fits, a finite `upper_bound` above the model's lower limit caps both `alpha` and `sigma2` in every regime. It does not constrain `theta` or fixed-parameter likelihood evaluations. With this option, `polish` counts bounded L-BFGS objective evaluations, excluding finite-difference probes. The default `nothing` preserves OU1's built-in caps (`exp(5)` and `exp(7)`) and leaves mapped OU models without a fixed upper limit.
 
 ## Root mean and covariance are different choices
 

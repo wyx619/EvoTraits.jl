@@ -34,6 +34,30 @@ resultfcalls(result::ContinuousNLoptResult) = result.iterations
 resultfcalls(result::ContinuousCompositeOptResult) = result.f_calls
 resultfcalls(result) = Optim.f_calls(result)
 
+function _continuous_bounded_gradient!(gradient, objective, x, value, work, lower, upper)
+    fill!(gradient, 0.0)
+    isfinite(value) || return
+    copyto!(work, x)
+    for i in eachindex(x)
+        current = x[i]
+        step = sqrt(eps(Float64)) * max(abs(current), min(1.0, abs(upper[i])))
+        forward = min(current + step, upper[i])
+        backward = max(current - step, lower[i])
+        points = forward - current >= current - backward ? (forward, backward) : (backward, forward)
+        for point in points
+            point == current && continue
+            work[i] = point
+            shifted = objective(work)
+            if isfinite(shifted)
+                gradient[i] = (shifted - value) / (point - current)
+                break
+            end
+        end
+        work[i] = current
+    end
+    return nothing
+end
+
 function optimizeobjective(
     objective,
     p0::AbstractVector{<:Real};
@@ -41,17 +65,28 @@ function optimizeobjective(
     max_iterations::Integer,
     rel_tol::Float64,
     lower_bounds::Union{Nothing, AbstractVector{<:Real}} = nothing,
+    upper_bounds::Union{Nothing, AbstractVector{<:Real}} = nothing,
 )
     init = Vector{Float64}(p0)
 
-    if method === :LN_SBPLX
-        opt = NLopt.Opt(:LN_SBPLX, length(init))
+    bounded_polish = method === :L_BFGS && upper_bounds !== nothing
+    if method === :LN_SBPLX || bounded_polish
+        opt = NLopt.Opt(bounded_polish ? :LD_LBFGS : :LN_SBPLX, length(init))
         opt.ftol_rel = rel_tol
         opt.xtol_rel = rel_tol
         opt.maxeval = Int(max_iterations)
         lower_bounds !== nothing && (opt.lower_bounds = Vector{Float64}(lower_bounds))
+        if upper_bounds !== nothing
+            opt.upper_bounds = Vector{Float64}(upper_bounds)
+            init .= clamp.(init, something(lower_bounds, -Inf), upper_bounds)
+        end
+        work = bounded_polish ? similar(init) : nothing
+        lower = bounded_polish && lower_bounds === nothing ? fill(-Inf, length(init)) : lower_bounds
         opt.min_objective = (x, grad) -> begin
             value = objective(x)
+            if bounded_polish && !isempty(grad)
+                _continuous_bounded_gradient!(grad, objective, x, value, work, lower, upper_bounds)
+            end
             return isfinite(value) ? value : 1e300
         end
         minf, minx, ret = NLopt.optimize(opt, init)
@@ -123,6 +158,7 @@ function twostageresult(
     polish_iterations::Integer,
     rel_tol::Float64,
     lower_bounds::Union{Nothing, AbstractVector{<:Real}} = nothing,
+    upper_bounds::Union{Nothing, AbstractVector{<:Real}} = nothing,
 )
     rough = optimizeobjective(
         objective,
@@ -131,6 +167,7 @@ function twostageresult(
         max_iterations = rough_iterations,
         rel_tol = rel_tol,
         lower_bounds = lower_bounds,
+        upper_bounds = upper_bounds,
     )
     polish = optimizeobjective(
         objective,
@@ -139,6 +176,7 @@ function twostageresult(
         max_iterations = polish_iterations,
         rel_tol = min(rel_tol, 1e-7),
         lower_bounds = lower_bounds,
+        upper_bounds = upper_bounds,
     )
     rough_min = Float64(resultminimum(rough))
     polish_min = Float64(resultminimum(polish))
@@ -159,6 +197,7 @@ function multistartserial(
     polish_iterations::Integer = 100,
     rel_tol::Float64,
     lower_bounds::Union{Nothing, AbstractVector{<:Real}} = nothing,
+    upper_bounds::Union{Nothing, AbstractVector{<:Real}} = nothing,
     objective_factory::Union{Nothing,Function} = nothing,
 )
     isempty(candidates) && throw(ArgumentError("at least one initial candidate is required"))
@@ -174,6 +213,7 @@ function multistartserial(
             polish_iterations = polish_iterations,
             rel_tol = rel_tol,
             lower_bounds = lower_bounds,
+            upper_bounds = upper_bounds,
         )
     end
     return _continuous_best_multistart_result(results)
@@ -198,6 +238,7 @@ function multistartparallel(
     polish_iterations::Integer = 100,
     rel_tol::Float64,
     lower_bounds::Union{Nothing, AbstractVector{<:Real}} = nothing,
+    upper_bounds::Union{Nothing, AbstractVector{<:Real}} = nothing,
     objective_factory::Union{Nothing,Function} = nothing,
 )
     isempty(candidates) && throw(ArgumentError("at least one initial candidate is required"))
@@ -209,6 +250,7 @@ function multistartparallel(
         polish_iterations = polish_iterations,
         rel_tol = rel_tol,
         lower_bounds = lower_bounds,
+        upper_bounds = upper_bounds,
         objective_factory = objective_factory,
     )
 
@@ -229,6 +271,7 @@ function multistartparallel(
                     polish_iterations = polish_iterations,
                     rel_tol = rel_tol,
                     lower_bounds = lower_bounds,
+                    upper_bounds = upper_bounds,
                 )
             end
         end

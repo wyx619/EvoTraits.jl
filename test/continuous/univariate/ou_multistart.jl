@@ -42,4 +42,46 @@ using Test, EvoTraits, DataFrames
         @test fitter(tree, data, simmap; extra...).loglik == fit.loglik
         @test_throws ArgumentError fitter(tree, trait, segments; n_starts = -1)
     end
+
+    @testset "Shared upper bound" begin
+        cap = 0.01
+        shifted = trait .+ 10.0
+        bounded = (; upper_bound = cap, rough = 30, polish = 30, n_starts = 2, random_seed = 42)
+        ou1 = fit_ou1(tree, DataFrame(taxon = tree.tip_labels, y = shifted); bounded...)
+        @test ou1.success
+        @test 0 < ou1.alpha <= cap
+        @test ou1.sigma2 == cap
+        @test ou1.theta > cap
+        @test ou1_LL(tree, shifted, ou1.alpha, ou1.sigma2, ou1.theta).loglik ≈ ou1.loglik
+
+        for (fitter, likelihood) in ((fit_oum, oum_LL), (fit_oumv, oumv_LL),
+                                    (fit_ouma, ouma_LL), (fit_oumva, oumva_LL))
+            fit = fitter(tree, shifted, simmap; bounded...)
+            @test fit.success
+            alphas = isempty(fit.alpha_regimes) ? [fit.alpha] : fit.alpha_regimes
+            @test all(alpha -> 0 < alpha <= cap, alphas)
+            @test all(sigma2 -> 0 < sigma2 <= cap, fit.sigma2)
+            @test maximum(fit.theta_regimes) > cap
+            alpha = isempty(fit.alpha_regimes) ? fit.alpha : fit.alpha_regimes
+            sigma2 = fitter in (fit_oum, fit_ouma) ? only(fit.sigma2) : fit.sigma2
+            @test likelihood(tree, shifted, segments, alpha, sigma2, fit.theta_regimes).loglik ≈ fit.loglik
+        end
+        @test_throws ArgumentError fit_ou1(tree, shifted; upper_bound = 0)
+        @test_throws ArgumentError fit_ou1(tree, shifted; upper_bound = Inf)
+        @test_throws ArgumentError fit_oumva(tree, shifted, segments; upper_bound = 1e-8)
+        @test_throws ArgumentError fit_oumva(tree, shifted, segments; upper_bound = NaN)
+    end
+end
+
+@testset "Bounded OU optimization respects active bounds" begin
+    function objective(parameters)
+        all(value -> 0.1 <= value <= 1.0, parameters) || error("Evaluated outside the bounds")
+        return (parameters[1] - 2.0)^2 + (parameters[2] - 0.4)^2
+    end
+    result = EvoTraits._continuous_two_stage_result(objective, [2.0, 0.8];
+        rough_iterations = 1, polish_iterations = 20, rel_tol = 1e-7,
+        lower_bounds = [0.1, 0.1], upper_bounds = [1.0, 1.0])
+    @test result.minimizer ≈ [1.0, 0.4] atol = 1e-7
+    @test result.minimum ≈ 1.0
+    @test !result.converged
 end

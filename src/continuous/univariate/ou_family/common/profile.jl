@@ -212,26 +212,38 @@ end
 
 function _ou_profiled_fit(context::OULikelihoodContext, init::Vector{Float64};
     rough::Integer, polish::Integer = 100, rel_tol::Float64, method::Symbol = :TWO_STAGE,
-    n_starts::Integer = 0, random_seed = nothing)
+    n_starts::Integer = 0, random_seed = nothing, upper_bound::Union{Nothing,Float64} = nothing)
     spec, tree, cache = context.spec, context.tree, context.cache
     ncovariance = (spec.alpha_mode === :shared ? 1 : cache.nregimes) +
                   (spec.sigma_mode === :shared ? 1 : cache.nregimes)
     objective = _ou_profile_objective(context, OUMeanWorkspace(context))
     lower = fill(1e-8, ncovariance)
+    upper = upper_bound === nothing ? nothing : fill(upper_bound, ncovariance)
+    cap = something(upper_bound, Inf)
+    if upper !== nothing
+        init = copy(init)
+        @views init[1:ncovariance] .= clamp.(init[1:ncovariance], 1e-8, cap)
+    end
     if method in (:SBPLX_L_BFGS, :LN_SBPLX_L_BFGS, :TWO_STAGE)
         full_candidates = _ou_multistart_candidates(spec, init, cache.nregimes, tree, context.trait, cache)
-        candidates = unique([p[1:ncovariance] for p in full_candidates])
+        candidates = [p[1:ncovariance] for p in full_candidates]
+        if upper !== nothing
+            for candidate in candidates
+                candidate .= min.(candidate, cap)
+            end
+        end
+        unique!(candidates)
         center = first(candidates)
         _ou_append_random_starts!(candidates, n_starts, random_seed) do rng
-            max.(center .* exp.(1.5 .* randn(rng, ncovariance)), 1e-8)
+            clamp.(center .* exp.(1.5 .* randn(rng, ncovariance)), 1e-8, cap)
         end
         factory = _ -> _ou_profile_objective(context, OUMeanWorkspace(context))
         result = _continuous_two_stage_multistart(objective, candidates;
             max_iterations = rough, polish_iterations = polish, rel_tol = rel_tol,
-            lower_bounds = lower, objective_factory = factory)
+            lower_bounds = lower, upper_bounds = upper, objective_factory = factory)
     else
         result = _continuous_optimize_objective(objective, init[1:ncovariance];
-            method = method, max_iterations = rough, rel_tol = rel_tol, lower_bounds = lower)
+            method = method, max_iterations = rough, rel_tol = rel_tol, lower_bounds = lower, upper_bounds = upper)
     end
     evaluation = _ou_profile_parameters(context, _continuous_result_minimizer(result), OUMeanWorkspace(context);
         diagnostics = true)

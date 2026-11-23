@@ -42,6 +42,10 @@ For each start, `rough` limits coarse-search evaluations (default: 500) and
 `polish` limits refinement iterations (default: 100).
 `n_starts` adds random starts to the built-in candidates (default: zero).
 Set `random_seed` to reproduce the random starts.
+
+`upper_bound` optionally sets a shared upper limit for all `alpha` and
+`sigma2` values. The default `nothing` leaves them without a finite upper bound.
+With a supplied limit, `polish` counts evaluations of the bounded optimizer.
 """
 function fit_oum(
     tree::CompactTree,
@@ -52,6 +56,7 @@ function fit_oum(
     rel_tol::Float64 = 1e-5,
     n_starts::Integer = 0,
     random_seed = nothing,
+    upper_bound::Union{Nothing,Real} = nothing,
     root_mean_mode::Symbol = :regime,
     root_cov_mode::Symbol = :fixed,
     trait_name = nothing,
@@ -69,6 +74,7 @@ function fit_oum(
         rel_tol = rel_tol,
         n_starts = n_starts,
         random_seed = random_seed,
+        upper_bound = upper_bound,
     )
     return _ou_multiregime_result(spec, fit.bundle, fit.profile, fit.nregimes; result = fit.result, trait_name = trait_name, regime_names = regime_names)
 end
