@@ -22,16 +22,17 @@ end
 end
 
 function _ou_posterior_cache(tree, trait, a, b, v;
-    root_prior_mean::Float64, root_prior_var::Float64)
+    root_prior_mean::Float64, root_prior_var::Float64, tip_variance::Float64 = 0.0)
     tr = _validate_univariate_trait_allow_missing(tree, trait)
     _validate_binary_tree(tree)
     failed = (success = false,)
     isfinite(root_prior_mean) && root_prior_var >= 0.0 || return failed
+    isfinite(tip_variance) && tip_variance >= 0.0 || return failed
     no_data = (mean = 0.0, var = Inf)
     desc = fill(no_data, tree.nnodes)
     up = fill(no_data, tree.nedges)
     for (i, tip) in enumerate(tree.tip_ids)
-        isnan(tr[i]) || (desc[tip] = (mean = tr[i], var = 0.0))
+        isnan(tr[i]) || (desc[tip] = (mean = tr[i], var = tip_variance))
     end
     @inbounds for node in tree.postorder_internal
         lo, hi = tree.first_child_edge[node], tree.last_child_edge[node]

@@ -1,9 +1,10 @@
 """
-    ou1_LL(tree, trait, alpha, sigma2, theta)
+    ou1_LL(tree, trait, alpha, sigma2, theta; nuisance=nothing)
 
 Evaluate the single-optimum Ornstein-Uhlenbeck (`OU1`) log-likelihood under the
 unified OU engine. `alpha`, `sigma2`, and `theta` are treated as fixed inputs,
-and the returned result records the current OU root-mode metadata.
+and the returned result records the current OU root-mode metadata. Supply a
+fixed `nuisance` standard deviation to evaluate a model with tip error.
 
 `root_mean_mode=:regime` (default) and
 `:stationary` correspond to mvMORPH's `root=FALSE` and
@@ -22,12 +23,14 @@ function ou1_LL(
     root_cov_mode::Symbol = :fixed,
     theta0::Union{Nothing,Real} = nothing,
     trait_name = nothing,
+    nuisance::Union{Nothing,Real} = nothing,
 )
     spec = _ou_public_spec(:OU1; root_mean_mode, root_cov_mode)
     _validate_ou_theta0(root_mean_mode, theta0)
     bundle = OUParameterBundle(theta = [Float64(theta)], alpha = [Float64(alpha)], sigma2 = [Float64(sigma2)], theta0 = theta0)
-    prof = _ou_LL(tree, trait, spec, bundle)
-    nparams = _ou_nparams(spec, 1)
+    tip_variance = _univariate_fixed_tip_variance(nuisance)
+    prof = _ou_LL(tree, trait, spec, bundle; tip_variance)
+    nparams = _ou_nparams(spec, 1) + (nuisance !== nothing)
     return ContinuousFitResult(
         model = :OU1,
         success = prof.success,
@@ -43,16 +46,18 @@ function ou1_LL(
         theta = bundle.theta[1],
         root_state = prof.root_state,
         theta0 = bundle.theta0,
+        nuisance = nuisance,
     )
 end
 
 """
-    fit_ou1(tree, trait; kwargs...)
+    fit_ou1(tree, trait; error=:NA, kwargs...)
 
 Fit the single-trait `OU1` model by maximum likelihood using the unified OU
 engine. Keyword arguments provide optimizer controls and optional trait naming.
 Root options match [`ou1_LL`](@ref). The root mean is the optimum;
-the model has three parameters: `alpha`, `sigma2`, and `theta`.
+the model has three parameters: `alpha`, `sigma2`, and `theta`. With
+`error=:nuisance`, one common tip observation error is also estimated.
 
 For each start, `rough` limits coarse-search evaluations (default: 300) and
 `polish` limits refinement iterations (default: 60).
@@ -61,7 +66,8 @@ Set `random_seed` to reproduce the random starts.
 
 `upper_bound` optionally sets a shared upper limit for all `alpha` and
 `sigma2` values. The default `nothing` retains the built-in OU1 caps.
-With a supplied limit, `polish` counts evaluations of the bounded optimizer.
+With a supplied limit or `error=:nuisance`, `polish` counts evaluations of
+the bounded optimizer.
 """
 function fit_ou1(
     tree::CompactTree,
@@ -75,6 +81,7 @@ function fit_ou1(
     root_mean_mode::Symbol = :regime,
     root_cov_mode::Symbol = :fixed,
     trait_name = nothing,
+    error = :NA,
 )
     spec = _ou_public_spec(:OU1; root_mean_mode, root_cov_mode)
     fit = _ou_fit(
@@ -87,9 +94,10 @@ function fit_ou1(
         n_starts = n_starts,
         random_seed = random_seed,
         upper_bound = upper_bound,
+        error = error,
     )
     theta = fit.bundle.theta[1]
-    nparams = _ou_nparams(spec, 1)
+    nparams = _ou_nparams(spec, 1) + (fit.nuisance !== nothing)
     return ContinuousFitResult(
         model = :OU1,
         success = fit.profile.success,
@@ -109,6 +117,7 @@ function fit_ou1(
         f_calls = _continuous_result_f_calls(fit.result),
         theta0 = fit.bundle.theta0,
         mean_diagnostics = hasproperty(fit.profile, :mean_diagnostics) ? fit.profile.mean_diagnostics : nothing,
+        nuisance = fit.nuisance,
     )
 end
 

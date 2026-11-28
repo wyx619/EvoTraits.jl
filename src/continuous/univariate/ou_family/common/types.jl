@@ -270,6 +270,7 @@ function _ou_multiregime_result(
     result = nothing,
     trait_name = nothing,
     regime_names = nothing,
+    nuisance = nothing,
 )
     converged =
         if result === nothing || !profile.success
@@ -289,12 +290,13 @@ function _ou_multiregime_result(
         else
             _continuous_result_f_calls(result)
         end
+    nparams = _ou_nparams(spec, nregimes) + (nuisance !== nothing)
     return ContinuousMultiRegimeResult(
         model = spec.model,
         success = profile.success,
         loglik = profile.loglik,
-        aic = profile.success ? compute_aic(profile.loglik, _ou_nparams(spec, nregimes)) : Inf,
-        nparams = _ou_nparams(spec, nregimes),
+        aic = profile.success ? compute_aic(profile.loglik, nparams) : Inf,
+        nparams = nparams,
         trait_name = _continuous_checked_trait_name(trait_name),
         regime_names = _continuous_checked_regime_names(regime_names, nregimes),
         root_treatment = spec.root_cov_mode,
@@ -312,6 +314,7 @@ function _ou_multiregime_result(
         converged = converged,
         iterations = iterations,
         f_calls = f_calls,
+        nuisance = nuisance,
     )
 end
 

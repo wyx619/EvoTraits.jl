@@ -65,10 +65,10 @@ function _bm_regime_segments_affine(
     edge::Int,
     segments::Vector{SimmapSegment},
     fit::ContinuousMultiRegimeResult,
-    transform::Symbol,
+    transform::Symbol;
+    start_time::Float64 = tree.dist_from_root[tree.parent_of_edge[edge]],
 )
-    parent = Int(tree.parent_of_edge[edge])
-    seg_time = tree.dist_from_root[parent]
+    seg_time = start_time
     parts = Vector{NamedTuple{(:a, :b, :v), Tuple{Float64, Float64, Float64}}}(undef, length(segments))
     depth = maximum(tree.dist_from_root[tree.tip_ids])
     for i in eachindex(segments)
@@ -143,10 +143,12 @@ function estim_branch_for_simmap(
                 edges.edge_v;
                 root_prior_mean = root.mean,
                 root_prior_var = root.var,
+                tip_variance = fit.nuisance_variance,
             )
         elseif fit.model === :EBM
             edge_v = _ebm_edge_variances(tree, edge_segments, fit.sigma2, fit.beta_regimes)
-            _linear_gaussian_posterior_cache(tree, trait, ones(Float64, tree.nedges), zeros(Float64, tree.nedges), edge_v)
+            _linear_gaussian_posterior_cache(tree, trait, ones(Float64, tree.nedges), zeros(Float64, tree.nedges), edge_v;
+                tip_variance = fit.nuisance_variance)
         end
     post.success || return ContinuousBranchPosteriorResult(model = fit.model, success = false)
 
@@ -208,7 +210,8 @@ function estim_branch_for_simmap(
                         bundle = _ou_bundle_from_result(fit)
                         _ou_segments_affine(spec, bundle, suffix)
                     elseif fit.model === :EBM
-                        _bm_regime_segments_affine(tree, edge, suffix, fit, :eb)
+                        _bm_regime_segments_affine(tree, edge, suffix, fit, :eb;
+                            start_time = root_dist + seg_start + frac * seg.length)
                     end
                 return prefix_aff, suffix_aff
             end
@@ -234,7 +237,8 @@ function estim_branch_for_simmap(
                 )
                 if fit.model === :EBM
                     info = _descendant_message(post, post_trait, tip_index, tree, child,
-                        suffix_transition.a, suffix_transition.b, suffix_transition.v)
+                        suffix_transition.a, suffix_transition.b, suffix_transition.v;
+                        tip_variance = fit.nuisance_variance)
                     info.success || return (mean = NaN, var = NaN)
                     backward = _information_to_gaussian(info.precision, info.linear)
                     point = _gaussian_product(forward.mean, forward.var, backward.mean, backward.var)

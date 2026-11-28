@@ -59,7 +59,7 @@ The inputs `tree`, `y` and `sim` must be aligned as described in [SIMMAP](simmap
 
 `rough` limits coarse-search function evaluations per start, while `polish` limits L-BFGS refinement iterations per start by default. Defaults are `300/60` for OU1, `500/100` for OUM, `600/100` for OUMV and OUMA, and `800/100` for OUMVA.
 
-In all five fits, a finite `upper_bound` above the model's lower limit caps both `alpha` and `sigma2` in every regime. It does not constrain `theta` or fixed-parameter likelihood evaluations. With this option, `polish` counts bounded L-BFGS objective evaluations, excluding finite-difference probes. The default `nothing` preserves OU1's built-in caps (`exp(5)` and `exp(7)`) and leaves mapped OU models without a fixed upper limit.
+In all five fits, a finite `upper_bound` above the model's lower limit caps both `alpha` and `sigma2` in every regime. It does not constrain `theta`, observation error, or fixed-parameter likelihood evaluations. When `upper_bound` is supplied or `error=:nuisance` is enabled, `polish` counts bounded L-BFGS objective evaluations, excluding finite-difference probes. The default `nothing` preserves OU1's built-in caps (`exp(5)` and `exp(7)`) and leaves mapped OU models without a fixed upper limit.
 
 ## Root mean and covariance are different choices
 
@@ -71,6 +71,21 @@ In all five fits, a finite `upper_bound` above the model's lower limit caps both
 `:regime` starts the mean at the root regime optimum. `:stationary` uses normalized regime design weights. `:fixed` uses no root process variance, whereas `:random` adds the stationary root variance. No independently estimated `theta0` mode is exposed; removed legacy names such as `:free_theta0` should not be used.
 
 Use the same settings for fixed-parameter likelihood evaluation, fitting and ASR. Different root assumptions can change both logLik and reconstructed ancestral values.
+
+## Tip observation error
+
+BM1, BMM, EB, EBM and all five univariate OU models default to `error=:NA` (no observation error). Use `error=:nuisance` to estimate one common standard deviation for independent tip errors. Only the diagonal of the observed trait covariance receives the extra variance; it does not change the evolutionary process or vary by regime.
+
+```julia
+fit = fit_bm1(tree, y; error=:nuisance)
+fit.nuisance, fit.nuisance_variance
+replayed = bm1_LL(tree, y, fit.sigma2; nuisance=fit.nuisance)
+asr = estim_node(tree, y, fit)
+```
+
+`fit.nuisance` is in trait units and is `nothing` when disabled. The variance is `fit.nuisance_variance` (zero when disabled). The error model adds one parameter to AIC, even when the estimate is zero. The corresponding `*_LL` methods accept a fixed `nuisance` standard deviation. Reconstruction conditions on the noisy observations and estimates latent tip values.
+
+Pass `error=:nuisance` in candidate `kwargs` for [model comparison](workflows.md). To assess an environmental effect against a BM baseline, use matching error assumptions; [`fit_t_env`](environment_shifts.md) still uses `error=missing` to estimate a common nuisance term. Observation error can be hard to distinguish from evolutionary change on short terminal branches.
 
 ## Reading the results
 

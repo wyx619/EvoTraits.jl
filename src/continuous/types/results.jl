@@ -16,6 +16,9 @@ end
 
 Result type returned by single-trait continuous model fits such as `BM1`,
 `OU1`, and `EB`.
+
+`nuisance` is the common tip observation-error standard deviation, or
+`nothing` when disabled. `nuisance_variance` is its variance (zero when disabled).
 """
 Base.@kwdef struct ContinuousFitResult <: AbstractContinuousFitResult
     model::Symbol = :unknown
@@ -37,6 +40,8 @@ Base.@kwdef struct ContinuousFitResult <: AbstractContinuousFitResult
     f_calls::Int = 0
     theta0::Union{Nothing,Float64} = nothing
     mean_diagnostics::Union{Nothing,OUMeanDiagnostics} = nothing
+    nuisance::Union{Nothing,Float64} = nothing
+    nuisance_variance::Float64 = nuisance === nothing ? 0.0 : abs2(Float64(nuisance))
 end
 
 """
@@ -49,6 +54,9 @@ For OU fits, `root_state` stores the conditional root estimate. The `theta0`
 field is retained only for reading historical results and is `nothing` in new
 fits. `mean_diagnostics` describes
 mean identifiability separately from numerical success and optimizer convergence.
+
+`nuisance` and `nuisance_variance` have the same meaning as in
+`ContinuousFitResult` and do not vary by regime.
 """
 Base.@kwdef struct ContinuousMultiRegimeResult <: AbstractContinuousFitResult
     model::Symbol = :unknown
@@ -75,6 +83,8 @@ Base.@kwdef struct ContinuousMultiRegimeResult <: AbstractContinuousFitResult
     f_calls::Int = 0
     theta0::Union{Nothing,Float64} = nothing
     mean_diagnostics::Union{Nothing,OUMeanDiagnostics} = nothing
+    nuisance::Union{Nothing,Float64} = nothing
+    nuisance_variance::Float64 = nuisance === nothing ? 0.0 : abs2(Float64(nuisance))
 end
 
 """

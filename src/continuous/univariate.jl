@@ -1,4 +1,5 @@
 include("univariate/shared/optimize.jl")
+include("univariate/shared/observation_error.jl")
 include("univariate/bm_family/bm1.jl")
 include("univariate/bm_family/bmm.jl")
 include("univariate/ou_family/common/types.jl")

@@ -12,8 +12,10 @@ end
     return sigma2 * (exp(beta * child_time) - exp(beta * parent_time)) / beta
 end
 
-function _eb_profile(tree::CompactTree, trait::AbstractVector{<:Real}, sigma2::Float64, beta::Float64)
-    sigma2 > 0.0 || return (success = false, loglik = -Inf, root_state = NaN)
+function _eb_profile(tree::CompactTree, trait::AbstractVector{<:Real}, sigma2::Float64, beta::Float64;
+    tip_variance::Float64 = 0.0)
+    sigma2 > 0.0 && isfinite(tip_variance) && tip_variance >= 0 ||
+        return (success = false, loglik = -Inf, root_state = NaN)
     _validate_binary_tree(tree)
     _validate_ultrametric_tree(tree)
     y = _validate_univariate_trait_allow_missing(tree, trait)
@@ -31,7 +33,8 @@ function _eb_profile(tree::CompactTree, trait::AbstractVector{<:Real}, sigma2::F
             y,
             ones(Float64, tree.nedges),
             zeros(Float64, tree.nedges),
-            edge_variances,
+            edge_variances;
+            tip_variance,
         )
         return (success = prof.success, loglik = prof.loglik, root_state = prof.root_state)
     end
@@ -42,7 +45,7 @@ function _eb_profile(tree::CompactTree, trait::AbstractVector{<:Real}, sigma2::F
 
     for (i, node) in enumerate(tree.tip_ids)
         means[node] = y[i]
-        spreads[node] = 0.0
+        spreads[node] = tip_variance
     end
 
     for node in tree.postorder_internal
@@ -77,28 +80,44 @@ function _eb_profile(tree::CompactTree, trait::AbstractVector{<:Real}, sigma2::F
     return (success = isfinite(loglik), loglik = loglik, root_state = means[root])
 end
 
+"""
+    eb_LL(tree, trait, sigma2, beta; nuisance=nothing)
+
+Evaluate the early-burst model. A supplied `nuisance` is a fixed tip
+observation-error standard deviation and counts as one additional parameter.
+"""
 function eb_LL(
     tree::CompactTree,
     trait::AbstractVector{<:Real},
     sigma2::Real,
     beta::Real;
     trait_name = nothing,
+    nuisance::Union{Nothing,Real} = nothing,
 )
-    profile = _eb_profile(tree, trait, Float64(sigma2), Float64(beta))
+    tip_variance = _univariate_fixed_tip_variance(nuisance)
+    profile = _eb_profile(tree, trait, Float64(sigma2), Float64(beta); tip_variance)
+    nparams = 3 + (nuisance !== nothing)
     return ContinuousFitResult(
         model = :EB,
         success = profile.success,
         loglik = profile.loglik,
-        aic = profile.success ? compute_aic(profile.loglik, 3) : Inf,
-        nparams = 3,
+        aic = profile.success ? compute_aic(profile.loglik, nparams) : Inf,
+        nparams = nparams,
         trait_name = _continuous_checked_trait_name(trait_name),
         sigma2 = Float64(sigma2),
         beta = Float64(beta),
         theta = profile.root_state,
         root_state = profile.root_state,
+        nuisance = nuisance,
     )
 end
 
+"""
+    fit_eb(tree, trait; error=:NA, kwargs...)
+
+Fit the early-burst model, optionally estimating a common tip observation
+error with `error=:nuisance`. The default `:NA` disables it.
+"""
 function fit_eb(
     tree::CompactTree,
     trait::AbstractVector{<:Real};
@@ -107,10 +126,12 @@ function fit_eb(
     low::Union{Nothing, Real} = nothing,
     up::Real = 0.0,
     trait_name = nothing,
+    error = :NA,
 )
     tr = _validate_univariate_trait_allow_missing(tree, trait)
     _validate_binary_tree(tree)
     _validate_ultrametric_tree(tree)
+    scale = _univariate_nuisance_scale(error, tr)
 
     tree_height = maximum(tree.dist_from_root)
     low_beta = low === nothing ? log(1e-5) / max(tree_height, 1e-8) : Float64(low)
@@ -123,11 +144,13 @@ function fit_eb(
     beta_start = clamp(beta0, low_beta + 1e-8, up_beta - 1e-8)
     p0 = (beta_start - low_beta) / (up_beta - low_beta)
     init = [log(sigma20), log(p0 / (1.0 - p0))]
+    lower, upper = scale === nothing ? (nothing, nothing) : _univariate_nuisance_bounds(nothing, nothing, length(init))
+    scale === nothing || push!(init, _UNIVARIATE_NUISANCE_START)
 
     objective = function (par)
         sigma2 = exp(par[1])
         beta = _eb_beta_from_raw(par[2], low_beta, up_beta)
-        prof = _eb_profile(tree, tr, sigma2, beta)
+        prof = _eb_profile(tree, tr, sigma2, beta; tip_variance = _univariate_tip_variance(par, scale))
         return prof.success ? -prof.loglik : Inf
     end
 
@@ -137,19 +160,22 @@ function fit_eb(
         method = :L_BFGS,
         max_iterations = max_iterations,
         rel_tol = rel_tol,
+        lower_bounds = lower,
+        upper_bounds = upper,
     )
 
     fitted = _continuous_result_minimizer(result)
     sigma2 = exp(fitted[1])
     beta = _eb_beta_from_raw(fitted[2], low_beta, up_beta)
-    profile = _eb_profile(tree, tr, sigma2, beta)
+    profile = _eb_profile(tree, tr, sigma2, beta; tip_variance = _univariate_tip_variance(fitted, scale))
+    nparams = 3 + (scale !== nothing)
 
     return ContinuousFitResult(
         model = :EB,
         success = profile.success,
         loglik = profile.loglik,
-        aic = profile.success ? compute_aic(profile.loglik, 3) : Inf,
-        nparams = 3,
+        aic = profile.success ? compute_aic(profile.loglik, nparams) : Inf,
+        nparams = nparams,
         trait_name = _continuous_checked_trait_name(trait_name),
         sigma2 = sigma2,
         beta = beta,
@@ -158,6 +184,7 @@ function fit_eb(
         converged = _continuous_result_converged(result),
         iterations = _continuous_result_iterations(result),
         f_calls = _continuous_result_f_calls(result),
+        nuisance = _univariate_fitted_nuisance(fitted, scale),
     )
 end
 

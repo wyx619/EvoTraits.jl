@@ -9,6 +9,7 @@ function _ou_fit(
     n_starts::Integer = 0,
     random_seed = nothing,
     upper_bound::Union{Nothing,Real} = nothing,
+    error = :NA,
 )
     _validate_ou_root_mean_mode(spec.root_mean_mode)
     rough > 0 || throw(ArgumentError("rough must be positive"))
@@ -25,6 +26,7 @@ function _ou_fit(
     tr = _validate_univariate_trait_allow_missing(tree, trait)
     _validate_binary_tree(tree)
     _validate_ultrametric_tree(tree)
+    nuisance_scale = _univariate_nuisance_scale(error, tr)
 
     nregimes = cache === nothing ? 1 : cache.nregimes
 
@@ -40,12 +42,14 @@ function _ou_fit(
             n_starts = n_starts,
             random_seed = random_seed,
             upper_bound = upper,
+            nuisance_scale = nuisance_scale,
         )
     end
 
     init = _ou_initial_params(spec, nregimes; tree = tree, trait = tr)
     context = _ou_prepare_context(tree, tr, spec, cache)
-    return _ou_profiled_fit(context, init; rough, polish, rel_tol, n_starts, random_seed, upper_bound = upper)
+    return _ou_profiled_fit(context, init; rough, polish, rel_tol, n_starts, random_seed,
+        upper_bound = upper, nuisance_scale)
 end
 
 const _OU1_LOG_PARAMETER_LOWER = -500.0
@@ -86,6 +90,7 @@ function _ou1_profiled_fit(
     n_starts::Integer = 0,
     random_seed = nothing,
     upper_bound::Union{Nothing,Float64} = nothing,
+    nuisance_scale::Union{Nothing,Float64} = nothing,
 )
     _validate_ou_root_mean_mode(root_mean_mode)
     log_upper = upper_bound === nothing ? nothing : log(upper_bound)
@@ -98,24 +103,37 @@ function _ou1_profiled_fit(
     )
     objective = function (par)
         alpha, sigma2 = rates(par)
-        prof = _ou1_profiled_likelihood(tree, trait, alpha, sigma2; root_cov_mode = root_cov_mode)
+        tip_variance = _univariate_tip_variance(par, nuisance_scale)
+        prof = _ou1_profiled_likelihood(tree, trait, alpha, sigma2; root_cov_mode, tip_variance)
         return prof.success ? -prof.loglik : Inf
     end
 
+    candidates = _ou1_profiled_candidates(trait; n_starts, random_seed, alpha_log_upper, sigma_log_upper)
+    lower = [_OU1_LOG_PARAMETER_LOWER, _OU1_LOG_PARAMETER_LOWER]
+    upper = log_upper === nothing ? nothing : [log_upper, log_upper]
+    if nuisance_scale !== nothing
+        lower, upper = _univariate_nuisance_bounds(lower, [alpha_log_upper, sigma_log_upper], 2)
+        for candidate in candidates
+            push!(candidate, _UNIVARIATE_NUISANCE_START)
+        end
+    end
     result = _continuous_two_stage_multistart_serial(
         objective,
-        _ou1_profiled_candidates(trait; n_starts, random_seed, alpha_log_upper, sigma_log_upper);
+        candidates;
         max_iterations = rough,
         polish_iterations = polish,
         rel_tol = rel_tol,
-        lower_bounds = [_OU1_LOG_PARAMETER_LOWER, _OU1_LOG_PARAMETER_LOWER],
-        upper_bounds = log_upper === nothing ? nothing : [log_upper, log_upper],
+        lower_bounds = lower,
+        upper_bounds = upper,
     )
 
-    alpha, sigma2 = rates(_continuous_result_minimizer(result))
-    fixed_profile = _ou1_profiled_likelihood(tree, trait, alpha, sigma2; root_cov_mode = root_cov_mode)
+    fitted = _continuous_result_minimizer(result)
+    alpha, sigma2 = rates(fitted)
+    tip_variance = _univariate_tip_variance(fitted, nuisance_scale)
+    fixed_profile = _ou1_profiled_likelihood(tree, trait, alpha, sigma2; root_cov_mode, tip_variance)
     fixed_bundle = OUParameterBundle(theta = [fixed_profile.theta], alpha = [alpha], sigma2 = [sigma2])
-    return (bundle = fixed_bundle, profile = fixed_profile, result = result, nregimes = 1)
+    return (bundle = fixed_bundle, profile = fixed_profile, result = result, nregimes = 1,
+        nuisance = _univariate_fitted_nuisance(fitted, nuisance_scale))
 end
 
 function _ou1_profiled_likelihood(
@@ -125,6 +143,7 @@ function _ou1_profiled_likelihood(
     sigma2::Float64,
     ;
     root_cov_mode::Symbol = :fixed,
+    tip_variance::Float64 = 0.0,
 )
     spec = ou_spec(:OU1; root_cov_mode = root_cov_mode)
     observed = filter(!isnan, Float64.(trait))
@@ -132,7 +151,7 @@ function _ou1_profiled_likelihood(
     step = max(sqrt(var(observed)), 1.0)
     eval_at = function (theta)
         bundle = OUParameterBundle(theta = [theta], alpha = [alpha], sigma2 = [sigma2])
-        return _ou_LL(tree, trait, spec, bundle)
+        return _ou_LL(tree, trait, spec, bundle; tip_variance)
     end
 
     at_center = eval_at(center)

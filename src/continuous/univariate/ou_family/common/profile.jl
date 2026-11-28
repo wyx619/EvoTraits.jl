@@ -62,7 +62,8 @@ end
 
 # Square-root elimination of scalar node states whitens y and its mean design
 # together. No division by the root-to-tip attenuation or n-by-n covariance.
-function _ou_whiten_mean_design!(context::OULikelihoodContext, bundle::OUParameterBundle, work::OUMeanWorkspace)
+function _ou_whiten_mean_design!(context::OULikelihoodContext, bundle::OUParameterBundle, work::OUMeanWorkspace;
+    tip_variance::Float64 = 0.0)
     tree, spec = context.tree, context.spec
     edges = _build_ou_edges(tree, spec, bundle; cache = context.cache, workspace = work.likelihood)
     _ou_edge_mean_design!(context, bundle, work.edge_design)
@@ -77,6 +78,8 @@ function _ou_whiten_mean_design!(context::OULikelihoodContext, bundle::OUParamet
             if tree.is_tip[child]
                 y = context.trait[context.tip_index[child]]
                 isnan(y) && continue
+                v += tip_variance
+                isfinite(v) || return -1
                 weights[child] = Inf
                 rows[1, child] = y
                 for j in 1:k
@@ -157,7 +160,7 @@ function _ou_whiten_mean_design!(context::OULikelihoodContext, bundle::OUParamet
 end
 
 function _ou_profile_parameters(context::OULikelihoodContext, parameters::AbstractVector{<:Real}, work::OUMeanWorkspace;
-    diagnostics::Bool = false)
+    diagnostics::Bool = false, tip_variance::Float64 = 0.0)
     spec, nregimes = context.spec, context.cache.nregimes
     na = spec.alpha_mode === :shared ? 1 : nregimes
     ns = spec.sigma_mode === :shared ? 1 : nregimes
@@ -167,7 +170,8 @@ function _ou_profile_parameters(context::OULikelihoodContext, parameters::Abstra
     bundle = OUParameterBundle(theta = zeros(nt), alpha = alpha, sigma2 = sigma2)
     failed = (bundle = bundle, profile = (success = false, loglik = -Inf, root_state = NaN))
     all(x -> isfinite(x) && x >= 1e-8, parameters) || return failed
-    nrows = _ou_whiten_mean_design!(context, bundle, work)
+    isfinite(tip_variance) && tip_variance >= 0 || return failed
+    nrows = _ou_whiten_mean_design!(context, bundle, work; tip_variance)
     nrows < 0 && return failed
     design, response = view(work.design, 1:nrows, :), view(work.response, 1:nrows)
     all(isfinite, design) && all(isfinite, response) || return failed
@@ -191,7 +195,7 @@ function _ou_profile_parameters(context::OULikelihoodContext, parameters::Abstra
         end
     end
     bundle = OUParameterBundle(theta = coefficients, alpha = alpha, sigma2 = sigma2)
-    profile = _ou_context_LL(context, bundle, work.likelihood)
+    profile = _ou_context_LL(context, bundle, work.likelihood; tip_variance)
     if diagnostics
         identifiable = [sum(abs2, view(decomposition.Vt, 1:rank, j)) >= 1.0 - 1e-8
             for j in eachindex(coefficients)]
@@ -203,20 +207,27 @@ function _ou_profile_parameters(context::OULikelihoodContext, parameters::Abstra
     return (bundle = bundle, profile = profile)
 end
 
-function _ou_profile_objective(context::OULikelihoodContext, work::OUMeanWorkspace)
+function _ou_profile_candidate(context, parameters, work, nuisance_scale; diagnostics=false)
+    rates = nuisance_scale === nothing ? parameters : view(parameters, 1:(length(parameters) - 1))
+    tip_variance = _univariate_tip_variance(parameters, nuisance_scale)
+    return _ou_profile_parameters(context, rates, work; diagnostics, tip_variance)
+end
+
+function _ou_profile_objective(context::OULikelihoodContext, work::OUMeanWorkspace, nuisance_scale=nothing)
     return function (parameters)
-        evaluation = _ou_profile_parameters(context, parameters, work)
+        evaluation = _ou_profile_candidate(context, parameters, work, nuisance_scale)
         return evaluation.profile.success ? -evaluation.profile.loglik : Inf
     end
 end
 
 function _ou_profiled_fit(context::OULikelihoodContext, init::Vector{Float64};
     rough::Integer, polish::Integer = 100, rel_tol::Float64, method::Symbol = :TWO_STAGE,
-    n_starts::Integer = 0, random_seed = nothing, upper_bound::Union{Nothing,Float64} = nothing)
+    n_starts::Integer = 0, random_seed = nothing, upper_bound::Union{Nothing,Float64} = nothing,
+    nuisance_scale::Union{Nothing,Float64} = nothing)
     spec, tree, cache = context.spec, context.tree, context.cache
     ncovariance = (spec.alpha_mode === :shared ? 1 : cache.nregimes) +
                   (spec.sigma_mode === :shared ? 1 : cache.nregimes)
-    objective = _ou_profile_objective(context, OUMeanWorkspace(context))
+    objective = _ou_profile_objective(context, OUMeanWorkspace(context), nuisance_scale)
     lower = fill(1e-8, ncovariance)
     upper = upper_bound === nothing ? nothing : fill(upper_bound, ncovariance)
     cap = something(upper_bound, Inf)
@@ -224,10 +235,13 @@ function _ou_profiled_fit(context::OULikelihoodContext, init::Vector{Float64};
         init = copy(init)
         @views init[1:ncovariance] .= clamp.(init[1:ncovariance], 1e-8, cap)
     end
+    if nuisance_scale !== nothing
+        lower, upper = _univariate_nuisance_bounds(lower, upper, ncovariance)
+    end
     if method in (:SBPLX_L_BFGS, :LN_SBPLX_L_BFGS, :TWO_STAGE)
         full_candidates = _ou_multistart_candidates(spec, init, cache.nregimes, tree, context.trait, cache)
         candidates = [p[1:ncovariance] for p in full_candidates]
-        if upper !== nothing
+        if upper_bound !== nothing
             for candidate in candidates
                 candidate .= min.(candidate, cap)
             end
@@ -237,19 +251,27 @@ function _ou_profiled_fit(context::OULikelihoodContext, init::Vector{Float64};
         _ou_append_random_starts!(candidates, n_starts, random_seed) do rng
             clamp.(center .* exp.(1.5 .* randn(rng, ncovariance)), 1e-8, cap)
         end
-        factory = _ -> _ou_profile_objective(context, OUMeanWorkspace(context))
+        if nuisance_scale !== nothing
+            for candidate in candidates
+                push!(candidate, _UNIVARIATE_NUISANCE_START)
+            end
+        end
+        factory = _ -> _ou_profile_objective(context, OUMeanWorkspace(context), nuisance_scale)
         result = _continuous_two_stage_multistart(objective, candidates;
             max_iterations = rough, polish_iterations = polish, rel_tol = rel_tol,
             lower_bounds = lower, upper_bounds = upper, objective_factory = factory)
     else
-        result = _continuous_optimize_objective(objective, init[1:ncovariance];
+        candidate = init[1:ncovariance]
+        nuisance_scale === nothing || push!(candidate, _UNIVARIATE_NUISANCE_START)
+        result = _continuous_optimize_objective(objective, candidate;
             method = method, max_iterations = rough, rel_tol = rel_tol, lower_bounds = lower, upper_bounds = upper)
     end
-    evaluation = _ou_profile_parameters(context, _continuous_result_minimizer(result), OUMeanWorkspace(context);
-        diagnostics = true)
+    fitted = _continuous_result_minimizer(result)
+    evaluation = _ou_profile_candidate(context, fitted, OUMeanWorkspace(context), nuisance_scale; diagnostics = true)
     info = hasproperty(evaluation.profile, :mean_diagnostics) ? evaluation.profile.mean_diagnostics : nothing
     if info !== nothing && info.rank < info.ncoefficients
         @warn "OU mean design is rank deficient; minimum-norm GLS coefficients are not all individually identifiable" model=spec.model rank=info.rank ncoefficients=info.ncoefficients identifiable=info.identifiable
     end
-    return (bundle = evaluation.bundle, profile = evaluation.profile, result = result, nregimes = cache.nregimes)
+    return (bundle = evaluation.bundle, profile = evaluation.profile, result = result, nregimes = cache.nregimes,
+        nuisance = _univariate_fitted_nuisance(fitted, nuisance_scale))
 end

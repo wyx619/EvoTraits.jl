@@ -30,6 +30,7 @@ include("continuous/univariate/ouwie_reference.jl")
 include("continuous/univariate/oumva_numerics.jl")
 include("continuous/univariate/eb_family.jl")
 include("continuous/univariate/env_family.jl")
+include("continuous/univariate/observation_error.jl")
 include("continuous/shifts.jl")
 
 include("continuous/reconstruction/reconstruction.jl")

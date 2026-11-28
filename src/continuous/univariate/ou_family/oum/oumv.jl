@@ -18,6 +18,7 @@ function oumv_LL(
     theta0::Union{Nothing,Real} = nothing,
     trait_name = nothing,
     regime_names = nothing,
+    nuisance::Union{Nothing,Real} = nothing,
 )
     spec = _ou_public_spec(:OUMV; root_mean_mode, root_cov_mode)
     _validate_ou_theta0(root_mean_mode, theta0)
@@ -30,12 +31,13 @@ function oumv_LL(
         sigma2 = Float64.(sigma2_regimes),
         theta0 = theta0,
     )
-    prof = _ou_LL(tree, trait, spec, bundle; cache = cache)
-    return _ou_multiregime_result(spec, bundle, prof, cache.nregimes; trait_name = trait_name, regime_names = regime_names)
+    tip_variance = _univariate_fixed_tip_variance(nuisance)
+    prof = _ou_LL(tree, trait, spec, bundle; cache, tip_variance)
+    return _ou_multiregime_result(spec, bundle, prof, cache.nregimes; trait_name, regime_names, nuisance)
 end
 
 """
-    fit_oumv(tree, trait, edge_segments; kwargs...)
+    fit_oumv(tree, trait, edge_segments; error=:NA, kwargs...)
 
 Fit OUMV, profiling the regime optima by GLS. Use
 `root_mean_mode=:regime` with `root_cov_mode=:fixed`.
@@ -48,7 +50,9 @@ Set `random_seed` to reproduce the random starts.
 
 `upper_bound` optionally sets a shared upper limit for all `alpha` and
 `sigma2` values. The default `nothing` leaves them without a finite upper bound.
-With a supplied limit, `polish` counts evaluations of the bounded optimizer.
+With a supplied limit or `error=:nuisance`, `polish` counts evaluations of
+the bounded optimizer. `error=:nuisance` estimates one common tip
+observation-error standard deviation, not one per regime.
 """
 function fit_oumv(
     tree::CompactTree,
@@ -64,6 +68,7 @@ function fit_oumv(
     root_cov_mode::Symbol = :fixed,
     trait_name = nothing,
     regime_names = nothing,
+    error = :NA,
 )
     spec = _ou_public_spec(:OUMV; root_mean_mode, root_cov_mode)
     cache = _prepare_oum_edge_cache(tree, edge_segments)
@@ -78,8 +83,10 @@ function fit_oumv(
         n_starts = n_starts,
         random_seed = random_seed,
         upper_bound = upper_bound,
+        error = error,
     )
-    return _ou_multiregime_result(spec, fit.bundle, fit.profile, fit.nregimes; result = fit.result, trait_name = trait_name, regime_names = regime_names)
+    return _ou_multiregime_result(spec, fit.bundle, fit.profile, fit.nregimes;
+        result = fit.result, trait_name, regime_names, nuisance = fit.nuisance)
 end
 
 function fit_oumv(

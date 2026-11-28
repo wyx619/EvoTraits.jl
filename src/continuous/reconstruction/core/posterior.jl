@@ -10,7 +10,9 @@ function _linear_gaussian_loglik(
     workspace::Union{Nothing,OULikelihoodWorkspace} = nothing,
     tip_index::Union{Nothing,Vector{Int}} = nothing,
     validate::Bool = true,
+    tip_variance::Float64 = 0.0,
 )
+    isfinite(tip_variance) && tip_variance >= 0 || return (success = false, loglik = -Inf, root_state = NaN)
     tr = validate ? _validate_univariate_trait_allow_missing(tree, trait) : trait
     validate && _validate_binary_tree(tree)
     validate && (length(edge_a) == tree.nedges || throw(ArgumentError("edge_a must have $(tree.nedges) entries")))
@@ -48,7 +50,7 @@ function _linear_gaussian_loglik(
             child = tree.child_of_edge[edge]
             msg =
                 if tree.is_tip[child]
-                    _scalar_observation_info_to_parent(tr[tip_index[child]], a[edge], b[edge], v[edge])
+                    _scalar_observation_info_to_parent(tr[tip_index[child]], a[edge], b[edge], v[edge] + tip_variance)
                 else
                     _scalar_info_to_parent(precision[child], linear[child], logconst[child], a[edge], b[edge], v[edge])
                 end
@@ -80,6 +82,7 @@ function _linear_gaussian_asr(
     root_prior_var::Float64 = Inf,
     model::Symbol = :unknown,
     exact_ou::Bool = false,
+    tip_variance::Float64 = 0.0,
 )
     posterior = exact_ou ? _ou_posterior_cache : _linear_gaussian_posterior_cache
     cache = posterior(
@@ -90,6 +93,7 @@ function _linear_gaussian_asr(
         edge_v;
         root_prior_mean = root_prior_mean,
         root_prior_var = root_prior_var,
+        tip_variance = tip_variance,
     )
     cache.success || return ContinuousASRResult(model = model, success = false)
 
@@ -134,7 +138,9 @@ function _linear_gaussian_posterior_cache(
     edge_v::AbstractVector{<:Real};
     root_prior_mean::Float64 = 0.0,
     root_prior_var::Float64 = Inf,
+    tip_variance::Float64 = 0.0,
 )
+    isfinite(tip_variance) && tip_variance >= 0 || throw(ArgumentError("tip_variance must be finite and nonnegative"))
     tr = _validate_univariate_trait_allow_missing(tree, trait)
     _validate_binary_tree(tree)
     length(edge_a) == tree.nedges || throw(ArgumentError("edge_a must have $(tree.nedges) entries"))
@@ -166,7 +172,7 @@ function _linear_gaussian_posterior_cache(
             desc_var[node] = Inf
         else
             desc_mean[node] = tr[i]
-            desc_var[node] = 0.0
+            desc_var[node] = tip_variance
         end
     end
 
@@ -177,7 +183,7 @@ function _linear_gaussian_posterior_cache(
         edge2 = tree.last_child_edge[node]
 
         msg1 = tree.is_tip[child1] ?
-            _scalar_observation_info_to_parent(tr[tip_index[child1]], a[edge1], b[edge1], v[edge1]) :
+            _scalar_observation_info_to_parent(tr[tip_index[child1]], a[edge1], b[edge1], v[edge1] + tip_variance) :
             _edge_information_to_parent(
                 desc_precision[child1],
                 desc_linear[child1],
@@ -186,7 +192,7 @@ function _linear_gaussian_posterior_cache(
                 v[edge1],
             )
         msg2 = tree.is_tip[child2] ?
-            _scalar_observation_info_to_parent(tr[tip_index[child2]], a[edge2], b[edge2], v[edge2]) :
+            _scalar_observation_info_to_parent(tr[tip_index[child2]], a[edge2], b[edge2], v[edge2] + tip_variance) :
             _edge_information_to_parent(
                 desc_precision[child2],
                 desc_linear[child2],
@@ -225,7 +231,7 @@ function _linear_gaussian_posterior_cache(
         edge2 = tree.last_child_edge[node]
 
         msg1 = tree.is_tip[child1] ?
-            _scalar_observation_info_to_parent(tr[tip_index[child1]], a[edge1], b[edge1], v[edge1]) :
+            _scalar_observation_info_to_parent(tr[tip_index[child1]], a[edge1], b[edge1], v[edge1] + tip_variance) :
             _edge_information_to_parent(
                 desc_precision[child1],
                 desc_linear[child1],
@@ -234,7 +240,7 @@ function _linear_gaussian_posterior_cache(
                 v[edge1],
             )
         msg2 = tree.is_tip[child2] ?
-            _scalar_observation_info_to_parent(tr[tip_index[child2]], a[edge2], b[edge2], v[edge2]) :
+            _scalar_observation_info_to_parent(tr[tip_index[child2]], a[edge2], b[edge2], v[edge2] + tip_variance) :
             _edge_information_to_parent(
                 desc_precision[child2],
                 desc_linear[child2],
@@ -288,10 +294,11 @@ end
     child::Int,
     a::Float64,
     b::Float64,
-    v::Float64,
+    v::Float64;
+    tip_variance::Float64 = 0.0,
 )
     if tree.is_tip[child]
-        return _scalar_observation_info_to_parent(trait[tip_index[child]], a, b, v)
+        return _scalar_observation_info_to_parent(trait[tip_index[child]], a, b, v + tip_variance)
     end
     return _edge_information_to_parent(
         post.desc_precision[child],

@@ -51,9 +51,10 @@ function _ou_LL(
     spec::OUSpec,
     bundle::OUParameterBundle;
     cache = nothing,
+    tip_variance::Float64 = 0.0,
 )
     context = _ou_prepare_context(tree, trait, spec, cache)
-    return _ou_context_LL(context, bundle, OULikelihoodWorkspace(tree))
+    return _ou_context_LL(context, bundle, OULikelihoodWorkspace(tree); tip_variance)
 end
 
 # A whitened row is z - w*x. Inf marks an exact constraint x = z instead.
@@ -76,7 +77,7 @@ end
 
 # Collect squared orthogonal contrasts of the centered observations, without
 # forming a covariance matrix or subtracting quadratic information constants.
-function _ou_residual_loglik(tree, data, edges, means, center, root, work, tip_index)
+function _ou_residual_loglik(tree, data, edges, means, center, root, work, tip_index, tip_variance)
     weights, rows = work.precision, work.linear
     rss, log_scale, nobs = 0.0, 0.0, 0
     failed = (loglik = -Inf, root_residual = NaN)
@@ -89,6 +90,8 @@ function _ou_residual_loglik(tree, data, edges, means, center, root, work, tip_i
             if tree.is_tip[child]
                 y = data[tip_index[child]]
                 isnan(y) && continue
+                v += tip_variance
+                isfinite(v) || return failed
                 nobs += 1
                 w0, z0 = Inf, (y - center) - means[child]
             else
@@ -142,7 +145,7 @@ function _ou_residual_loglik(tree, data, edges, means, center, root, work, tip_i
     return (; loglik, root_residual)
 end
 
-function _ou_mapped_loglik(context, bundle, work, root)
+function _ou_mapped_loglik(context, bundle, work, root, tip_variance)
     tree, spec, cache = context.tree, context.spec, context.cache
     data = context.trait
     special_mean = spec.root_mean_mode in (:stationary_design, :stationary)
@@ -160,7 +163,7 @@ function _ou_mapped_loglik(context, bundle, work, root)
             end
         end
     end
-    score = _ou_residual_loglik(tree, data, edges, means, center, root, work, context.tip_index)
+    score = _ou_residual_loglik(tree, data, edges, means, center, root, work, context.tip_index, tip_variance)
     success = isfinite(score.loglik) && isfinite(score.root_residual)
     root_state = success ? (special_mean ? means[tree.root] : root.mean) + score.root_residual : NaN
     return (; success, loglik = success ? score.loglik : -Inf, root_state)
@@ -169,12 +172,14 @@ end
 function _ou_context_LL(
     context::OULikelihoodContext,
     bundle::OUParameterBundle,
-    workspace::OULikelihoodWorkspace,
+    workspace::OULikelihoodWorkspace;
+    tip_variance::Float64 = 0.0,
 )
+    isfinite(tip_variance) && tip_variance >= 0 || return (success = false, loglik = -Inf, root_state = NaN)
     tree = context.tree
     root = _ou_root_prior(context.spec, bundle; cache = context.cache)
     if context.cache !== nothing
-        return _ou_mapped_loglik(context, bundle, workspace, root)
+        return _ou_mapped_loglik(context, bundle, workspace, root, tip_variance)
     end
     edges = _build_ou_edges(
         tree,
@@ -195,6 +200,7 @@ function _ou_context_LL(
         workspace = workspace,
         tip_index = context.tip_index,
         validate = false,
+        tip_variance = tip_variance,
     )
 end
 

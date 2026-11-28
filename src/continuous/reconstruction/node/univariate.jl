@@ -10,7 +10,8 @@ function estim_node(
         edge_a = ones(Float64, tree.nedges)
         edge_b = zeros(Float64, tree.nedges)
         edge_v = fit.sigma2 .* tree.edge_length
-        return _linear_gaussian_asr(tree, trait, edge_a, edge_b, edge_v; model = :BM1)
+        return _linear_gaussian_asr(tree, trait, edge_a, edge_b, edge_v;
+            model = :BM1, tip_variance = fit.nuisance_variance)
     elseif fit.model === :OU1
         spec = ou_spec(
             :OU1;
@@ -31,6 +32,7 @@ function estim_node(
             root_prior_mean = root.mean,
             root_prior_var = root.var,
             model = :OU1,
+            tip_variance = fit.nuisance_variance,
         )
     elseif fit.model === :EB
         _validate_ultrametric_tree(tree)
@@ -42,7 +44,8 @@ function estim_node(
             child = tree.child_of_edge[edge]
             edge_v[edge] = _eb_branch_variance_increment(tree.dist_from_root[parent], tree.dist_from_root[child], fit.sigma2, fit.beta)
         end
-        return _linear_gaussian_asr(tree, trait, edge_a, edge_b, edge_v; model = :EB)
+        return _linear_gaussian_asr(tree, trait, edge_a, edge_b, edge_v;
+            model = :EB, tip_variance = fit.nuisance_variance)
     end
 
     throw(ArgumentError("estim_node currently supports ContinuousFitResult models BM1, OU1, and EB; got $(fit.model)"))
@@ -61,14 +64,16 @@ function estim_node(
         edge_a = ones(Float64, tree.nedges)
         edge_b = zeros(Float64, tree.nedges)
         edge_v = _bmm_edge_variances(mapped, fit.sigma2)
-        return _linear_gaussian_asr(tree, trait, edge_a, edge_b, edge_v; model = :BMM)
+        return _linear_gaussian_asr(tree, trait, edge_a, edge_b, edge_v;
+            model = :BMM, tip_variance = fit.nuisance_variance)
     elseif fit.model === :EBM
         edge_segments === nothing && throw(ArgumentError("EBM ancestral reconstruction requires edge_segments"))
         _validate_ultrametric_tree(tree)
         edge_a = ones(Float64, tree.nedges)
         edge_b = zeros(Float64, tree.nedges)
         edge_v = _ebm_edge_variances(tree, edge_segments, fit.sigma2, fit.beta_regimes)
-        return _linear_gaussian_asr(tree, trait, edge_a, edge_b, edge_v; model = :EBM)
+        return _linear_gaussian_asr(tree, trait, edge_a, edge_b, edge_v;
+            model = :EBM, tip_variance = fit.nuisance_variance)
     elseif fit.model === :OUM || fit.model === :OUMV || fit.model === :OUMA || fit.model === :OUMVA
         spec = ou_spec(
             fit.model;
@@ -101,6 +106,7 @@ function estim_node(
                 root_prior_var = root.var,
                 model = fit.model,
                 exact_ou = true,
+                tip_variance = fit.nuisance_variance,
             )
             primary.success || return primary
             for node in 1:tree.nnodes
@@ -124,6 +130,7 @@ function estim_node(
             root_prior_var = root.var,
             model = fit.model,
             exact_ou = true,
+            tip_variance = fit.nuisance_variance,
         )
         return primary
     end
