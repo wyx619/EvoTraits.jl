@@ -52,15 +52,14 @@ function _env_profile(tree, data, cache, variances, sigma2, beta, model;
     return _bm_pruning_profile_from_edge_variances(tree,data,variances)
 end
 
-function _env_result(tree,data,cache,variances,profile,sigma2,beta,model;
+function _env_result_fields(tree,data,cache,variances,profile,nparams;
     trait_name=nothing,optimized=nothing,optimization=:none,
     standard_errors=Float64[],nuisance=0.0)
     nobs = count(!isnan,data)
-    nparams = isempty(standard_errors) ? 3 : 4
-    return EnvFitResult(;model,success=profile.success,loglik=profile.loglik,
+    return (;success=profile.success,loglik=profile.loglik,
         aic=profile.success ? compute_aic(profile.loglik,nparams) : Inf,
         aicc=profile.success ? compute_aicc(profile.loglik,nparams,nobs) : Inf,
-        nobs,nparams,trait_name=_continuous_checked_trait_name(trait_name),sigma2,beta,
+        nobs,nparams,trait_name=_continuous_checked_trait_name(trait_name),
         nuisance,nuisance_variance=nuisance*nuisance,standard_errors=copy(standard_errors),
         theta=profile.root_state,root_state=profile.root_state,root_var=profile.root_var,
         converged=optimized !== nothing && profile.success && _continuous_result_converged(optimized),
@@ -69,6 +68,19 @@ function _env_result(tree,data,cache,variances,profile,sigma2,beta,model;
         optimization,quadrature_order=cache.order,quadrature_breakpoints=copy(cache.breakpoints),height=cache.height,
         environment=cache.environment,
         edge_variances=profile.success ? copy(variances) : fill(NaN,tree.nedges))
+end
+
+function _env_result(tree,data,cache,variances,profile,sigma2,beta,model;
+    standard_errors=Float64[],kwargs...)
+    nparams = isempty(standard_errors) ? 3 : 4
+    fields = _env_result_fields(tree,data,cache,variances,profile,nparams;standard_errors,kwargs...)
+    return EnvFitResult(;model,sigma2,beta,fields...)
+end
+
+function _env_checked_nuisance(nuisance)
+    nu = Float64(nuisance)
+    isfinite(nu) && nu >= 0 && isfinite(nu*nu) || throw(ArgumentError("nuisance must be a finite, nonnegative standard deviation"))
+    return nu
 end
 
 """
@@ -103,8 +115,7 @@ function t_env_LL(tree::CompactTree,trait::AbstractVector{<:Real},
     environment,sigma2::Real,beta::Real;model::Symbol=:EnvExp,error=nothing,nuisance::Real=0.0,
     quadrature_order::Integer=16,quadrature_breakpoints::AbstractVector{<:Real}=Float64[],trait_name=nothing)
     _env_model(model)
-    nu = Float64(nuisance)
-    isfinite(nu) && nu >= 0 && isfinite(nu*nu) || throw(ArgumentError("nuisance must be a finite, nonnegative standard deviation"))
+    nu = _env_checked_nuisance(nuisance)
     data = _validate_univariate_trait_allow_missing(tree,trait)
     standard_errors,tip_edges = _env_standard_errors(tree,error === nothing && nu > 0 ? missing : error)
     error_variances = standard_errors.^2
@@ -181,8 +192,7 @@ function fit_t_env(tree::CompactTree,trait::AbstractVector{<:Real},environment;
         trait_name,optimized,optimization,standard_errors,nuisance)
 end
 
-function fit_t_env(tree::CompactTree,data::AbstractDataFrame,environment;
-    trait_col=nothing,error=nothing,kwargs...)
+function _env_dataframe_input(tree,data,trait_col,error)
     trait,trait_name = _continuous_align_dataframe_trait(tree,data;trait_col)
     if error isa Union{Symbol,AbstractString}
         column = Symbol(error)
@@ -190,5 +200,11 @@ function fit_t_env(tree::CompactTree,data::AbstractDataFrame,environment;
         rows = _aligned_dataframe_rows(tree,data,first(propertynames(data)))
         error = data[rows,column]
     end
-    return fit_t_env(tree,trait,environment;trait_name,error,kwargs...)
+    return (;trait,trait_name,error)
+end
+
+function fit_t_env(tree::CompactTree,data::AbstractDataFrame,environment;
+    trait_col=nothing,error=nothing,kwargs...)
+    input = _env_dataframe_input(tree,data,trait_col,error)
+    return fit_t_env(tree,input.trait,environment;input.trait_name,input.error,kwargs...)
 end

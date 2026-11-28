@@ -18,6 +18,36 @@ fit = fit_t_env(tree, y, environment; model=:EnvExp,
 
 已知 tip 标准误可传给 `fit_t_env`；`error=missing` 会估计一个共同 nuisance 标准差。
 
+## 按 Regime 估计环境效应
+
+把树和单张随机性状映射一起作为首参。树必须是生成该映射的底层树，性状向量按树的 tip 顺序排列。
+
+```julia
+mapped = (tree = tree, simmap = sample)  # sample 是内存中的单张 SimmapSample
+# 若已有单张 SIMMAP 文件，也可直接使用 read_simmap("001.simmap") 的完整返回值。
+fit = fit_t_env(mapped, y, environment; model=:EnvExp)
+collect(zip(fit.regime_names, fit.sigma2, fit.beta_regimes))
+```
+
+使用内存中的映射不需要写出或重读文件。`:EnvExp` 和 `:EnvLin` 都支持逐 regime 拟合。各 regime 共用同一条环境历史，但分别估计基准速率与环境系数；树枝按状态转换切分，各段方差再相加。对于 EnvExp，环境每增加一单位，状态 `r` 的速率乘以 `exp(beta_regimes[r])`。对于 EnvLin，斜率为 `beta_regimes[r] - sigma2[r]`，速率须在该状态占据的环境范围内保持正值。
+
+`fit.environment_ranges` 给出各状态经历的环境范围（自定义函数依据求积点）。没有正长度枝段或环境恒定的状态无法单独拟合；环境范围过窄，也可能难以区分基准速率和环境效应。模型仍只估计一个共同的根均值，因此 `k` 个 regime 对应 `2k + 1` 个参数，启用 nuisance 时再加一个。
+
+`t_env_LL(mapped, y, environment, fit.sigma2, fit.beta_regimes; model=:EnvExp)` 可按映射顺序回算固定参数似然。不含观测误差时，EnvExp 的所有环境系数为零，或 EnvLin 的各系数等于对应基准速率，都得到与 BMM 相同的枝方差和似然。
+
+在 `fit_compare` 中用 `:EnvExpM` 或 `:EnvLinM` 选择逐 regime 模型；不带后缀的候选仍为全树估计一组环境参数：
+
+```julia
+candidates = [
+    :BMM,
+    ContinuousModelCandidate(name=:global_env, model=:EnvExp, kwargs=(; environment)),
+    ContinuousModelCandidate(name=:mapped_env, model=:EnvExpM, kwargs=(; environment)),
+]
+comparison = fit_compare(mapped, y, candidates)
+```
+
+比较时保持观测和误差假设一致。拟合结果以输入的 SIMMAP 为条件。
+
 ## 时间转换模型
 
 `fit_shift` 和 `fit_mvshift` 检验指定的早期/晚期过程转换时间。模型包括 SR 以及 BM、OU、EB 的组合。

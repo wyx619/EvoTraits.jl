@@ -44,6 +44,8 @@ selected = comparison.best_fit
 
 有 regime 依赖的候选必须提供映射，即使其他候选不依赖它。工作流可从枝段推导各 regime 时长；缺少必要映射会报输入错误。
 
+首参也可传入 `(tree=tree, simmap=sim)` 或读入单张 SIMMAP 的完整返回值。使用 `:EnvExpM` 或 `:EnvLinM` 可将逐 regime 环境模型放入比较，参见[按 Regime 估计环境效应](environment_shifts_zh.md#按-regime-估计环境效应)。
+
 向量输入使用 `:BM1, :BMM, :OU1, :OUM, :EB` 等单变量符号；矩阵输入使用 `:mvBM1, :mvBMM, :mvOU1, :mvOUM, :mvOUMVA, :mvOUBM` 等受支持的多变量符号。矩阵派发不会自动重命名全部模型符号。
 
 ## 为候选分别设置参数

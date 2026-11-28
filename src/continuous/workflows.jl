@@ -47,6 +47,11 @@ end
 @inline _workflow_edge_segments_spec(f::Function) = WorkflowModelSpec(fit_fn = f, context_kind = :edge_segments)
 @inline _workflow_regime_map_spec(f::Function) = WorkflowModelSpec(fit_fn = f, context_kind = :regime_map)
 
+function _workflow_regime_env_spec(model)
+    return _workflow_edge_segments_spec((tree, trait; edge_segments, environment, kwargs...) ->
+        _fit_t_env_regimes(tree, trait, environment, edge_segments; model, kwargs...))
+end
+
 @inline _workflow_fit_ou(f, args...; max_iterations, rough = max_iterations, kwargs...) =
     f(args...; rough, kwargs...)
 
@@ -99,6 +104,8 @@ function _workflow_build_registry(multivariate::Bool)
             fit_t_env(tree, trait, environment; model=:EnvExp, kwargs...)),
         :EnvLin => _workflow_basic_spec((tree, trait; environment, kwargs...) ->
             fit_t_env(tree, trait, environment; model=:EnvLin, kwargs...)),
+        :EnvExpM => _workflow_regime_env_spec(:EnvExp),
+        :EnvLinM => _workflow_regime_env_spec(:EnvLin),
         :BMM => _workflow_regime_map_spec((tree, trait; mapped_edge = nothing, edge_segments = nothing, kwargs...) ->
             fit_bmm(tree, trait, _resolve_mapped_edge_context(tree, mapped_edge, edge_segments); kwargs...)),
         :EBM => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> fit_ebm(tree, trait, edge_segments; kwargs...)),
@@ -208,7 +215,7 @@ function _fit_compare_workflow(
     rel_tol::Float64 = 1e-6,
 )
     candidates = _normalize_workflow_candidates(models)
-    reconstruct && any(candidate -> candidate.model in (:EnvExp, :EnvLin), candidates) &&
+    reconstruct && any(candidate -> candidate.model in (:EnvExp, :EnvLin, :EnvExpM, :EnvLinM), candidates) &&
         throw(ArgumentError("Environmental models have no ASR interface; use fit_compare instead of fit_compare_estim"))
     fits = _fit_workflow_models(
         tree,
@@ -256,9 +263,11 @@ end
 Fit and compare univariate or multivariate continuous models. By default,
 ancestral reconstruction is not performed; set `reconstruct=true` to request it.
 Use named
-ContinuousModelCandidate objects for EnvExp/EnvLin, supplying environment and
-quadrature controls in candidate kwargs. All candidates use the same trait
-vector; compare environmental histories using explicit candidate names.
+ContinuousModelCandidate objects for EnvExp/EnvLin and their SIMMAP
+counterparts EnvExpM/EnvLinM, supplying environment and quadrature controls in
+candidate kwargs. For a SIMMAP, pass the single result of read_simmap or
+(tree=tree, simmap=sample) as the first argument. All candidates use the same
+trait vector; compare environmental histories using explicit candidate names.
 
 Selection follows best_model: successful finite-AIC fits are eligible even
 when not converged. Inspect convergence before interpreting the ranking.
@@ -281,6 +290,19 @@ function fit_compare(tree::CompactTree, trait::AbstractMatrix{<:Real}, models::A
     max_iterations::Integer=400, rel_tol::Float64=1e-6)
     return _fit_compare_workflow(tree, trait, models, true;
         mapped_edge, edge_segments, reconstruct, max_iterations, rel_tol)
+end
+
+function fit_compare(mapped::_EnvMappedTree, trait::AbstractVector{<:Real}, models::AbstractVector; kwargs...)
+    names = _env_mapped_names(mapped.simmap)
+    candidates = map(models) do entry
+        candidate = _workflow_candidate(entry)
+        if candidate.model in (:EnvExpM, :EnvLinM)
+            return ContinuousModelCandidate(candidate.name, candidate.model,
+                merge(candidate.kwargs, (; regime_names=names)))
+        end
+        return candidate
+    end
+    return fit_compare(mapped.tree, trait, candidates; kwargs..., edge_segments=mapped.simmap.edge_segments)
 end
 
 """

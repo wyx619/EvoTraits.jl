@@ -27,8 +27,7 @@ function _env_interval_integral(env::SmoothEnvCurve,lo,hi)
     return dt*(value+dt*(slope/2+dt*(curvature/3+dt*env.d[i]/4)))
 end
 
-function _env_precalc(tree::CompactTree,environment;quadrature_order::Integer=16,
-    quadrature_breakpoints::AbstractVector{<:Real}=Float64[],model::Symbol=:EnvExp)
+function _env_quadrature_settings(tree, environment, quadrature_order, quadrature_breakpoints)
     _validate_binary_tree(tree)
     _validate_ultrametric_tree(tree)
     all(x -> isfinite(x) && x>=0,tree.edge_length) || throw(ArgumentError("Branch lengths must be finite and nonnegative"))
@@ -42,10 +41,38 @@ function _env_precalc(tree::CompactTree,environment;quadrature_order::Integer=16
     if known_curve
         first(environment.time)<=0 && last(environment.time)>=height || throw(ArgumentError("Environmental history must cover ages from 0 to tree height"))
     end
+    cuts = sort!(unique!(vcat(_env_knots(environment),breaks)))
+    return (; height, order, breaks, known_curve, cuts)
+end
+
+function _env_quadrature_nodes(environment, bounds, order)
+    coefficients = [i/sqrt(4.0*i*i-1) for i in 1:order-1]
+    decomposition = eigen(SymTridiagonal(zeros(order),coefficients))
+    nodes = decomposition.values
+    base_weights = 2 .* decomposition.vectors[1,:].^2
+    values = Vector{Float64}(undef,length(bounds)*order)
+    weights = similar(values)
+    for (i,(lo,hi)) in enumerate(bounds)
+        half = (hi-lo)/2
+        center = lo+half
+        for k in eachindex(nodes)
+            value = Float64(environment(center+half*nodes[k]))
+            isfinite(value) || throw(ArgumentError("Environmental function returned a non-finite value"))
+            index = (i-1)*order+k
+            values[index] = value
+            weights[index] = half*base_weights[k]
+        end
+    end
+    return values,weights
+end
+
+function _env_precalc(tree::CompactTree,environment;quadrature_order::Integer=16,
+    quadrature_breakpoints::AbstractVector{<:Real}=Float64[],model::Symbol=:EnvExp)
+    (; height, order, breaks, known_curve, cuts) =
+        _env_quadrature_settings(tree,environment,quadrature_order,quadrature_breakpoints)
     analytic_linear = model===:EnvLin && known_curve
     # Count references before allocation. Shared intervals retain their own
     # quadrature, so branch-end truncations never change the original partition.
-    cuts = sort!(unique!(vcat(_env_knots(environment),breaks)))
     young,old = zeros(tree.nedges),zeros(tree.nedges)
     offsets = Vector{Int}(undef,tree.nedges+1)
     offsets[1] = 1
@@ -81,30 +108,15 @@ function _env_precalc(tree::CompactTree,environment;quadrature_order::Integer=16
         end
     end
     nintervals = length(bounds)
-    values = Vector{Float64}(undef,analytic_linear ? 0 : nintervals*order)
-    weights = similar(values)
     integrals = zeros(nintervals)
     if analytic_linear
+        values,weights = Float64[],Float64[]
         for (i,(lo,hi)) in enumerate(bounds)
             integrals[i] = _env_interval_integral(environment,lo,hi)
         end
         minimum_value,maximum_value = 0.0,0.0
     else
-        coefficients = [i/sqrt(4.0*i*i-1) for i in 1:order-1]
-        decomposition = eigen(SymTridiagonal(zeros(order),coefficients))
-        nodes = decomposition.values
-        base_weights = 2 .* decomposition.vectors[1,:].^2
-        for (i,(lo,hi)) in enumerate(bounds)
-            half = (hi-lo)/2
-            center = lo+half
-            for k in eachindex(nodes)
-                value = Float64(environment(center+half*nodes[k]))
-                isfinite(value) || throw(ArgumentError("Environmental function returned a non-finite value"))
-                index = (i-1)*order+k
-                values[index] = value
-                weights[index] = half*base_weights[k]
-            end
-        end
+        values,weights = _env_quadrature_nodes(environment,bounds,order)
         minimum_value,maximum_value = extrema(values)
     end
     if environment isa EnvCurve

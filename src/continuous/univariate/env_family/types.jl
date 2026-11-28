@@ -82,3 +82,48 @@ function Base.show(io::IO, result::EnvFitResult)
     result.nparams == 4 && print(io,", nuisance=",result.nuisance)
     print(io,", root=",result.root_state,")")
 end
+
+"""
+    EnvMultiRegimeFitResult
+
+Environmental BM fit conditional on a stochastic map. Vectors `sigma2`,
+`beta_regimes` and `environment_ranges` follow `regime_names`. As in the
+single-regime result, EnvLin beta is the rate at environment=1, not the slope.
+`environment_ranges` records the environmental support on mapped segments;
+it is not a confidence interval or an identifiability guarantee.
+"""
+Base.@kwdef struct EnvMultiRegimeFitResult <: AbstractContinuousFitResult
+    model::Symbol
+    success::Bool
+    loglik::Float64
+    aic::Float64
+    aicc::Float64
+    nparams::Int
+    nobs::Int
+    trait_name::String
+    nregimes::Int
+    regime_names::Vector{String}
+    sigma2::Vector{Float64}
+    beta_regimes::Vector{Float64}
+    environment_ranges::Vector{Tuple{Float64,Float64}}
+    nuisance::Float64
+    nuisance_variance::Float64
+    standard_errors::Vector{Float64}
+    theta::Float64
+    root_state::Float64
+    root_var::Float64
+    converged::Bool
+    iterations::Int
+    f_calls::Int
+    optimization::Symbol
+    quadrature_order::Int
+    quadrature_breakpoints::Vector{Float64}
+    height::Float64
+    environment::Any
+    edge_variances::Vector{Float64}
+end
+
+function Base.show(io::IO,result::EnvMultiRegimeFitResult)
+    print(io,result.model," environmental BM (",result.nregimes," regimes; logLik=",
+        result.loglik,", AIC=",result.aic,", converged=",result.converged,")")
+end

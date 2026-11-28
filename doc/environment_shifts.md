@@ -18,6 +18,36 @@ If `E(t)` is the supplied environmental value, EnvExp uses rate `sigma2 * exp(be
 
 Known tip standard errors can be passed to `fit_t_env`; `error=missing` estimates a common nuisance standard deviation.
 
+## Environmental effects by regime
+
+Pass a tree together with one stochastic map as the first argument. The underlying tree must be the one used for the map, and a trait vector must follow its tip order.
+
+```julia
+mapped = (tree = tree, simmap = sample)  # One SimmapSample already in memory
+# Or pass the complete result of read_simmap("001.simmap") for a single saved map.
+fit = fit_t_env(mapped, y, environment; model=:EnvExp)
+collect(zip(fit.regime_names, fit.sigma2, fit.beta_regimes))
+```
+
+There is no file round trip for an in-memory map. For both `:EnvExp` and `:EnvLin`, the mapped method estimates one baseline and one coefficient per regime, using the same global environmental history. Branches are split at regime transitions, then the segment variances are added. For EnvExp a one-unit increase in the environment multiplies regime `r`'s rate by `exp(beta_regimes[r])`. For EnvLin the slope is `beta_regimes[r] - sigma2[r]`, and rates must stay positive over the environmental range occupied by that regime.
+
+`fit.environment_ranges` gives the environmental range for each regime (sampled at integration nodes for callable histories). A mapped fit rejects regimes without positive-length segments or with a constant environment. A narrow range can still make the individual coefficients difficult to estimate. The model profiles one common root mean, so a map with `k` regimes has `2k + 1` parameters, plus one if estimating nuisance.
+
+`t_env_LL(mapped, y, environment, fit.sigma2, fit.beta_regimes; model=:EnvExp)` evaluates fixed parameters in map order. All coefficients equal to zero for EnvExp, or equal to the corresponding baselines for EnvLin, recover BMM's branch variances and likelihood (without an observation-error term).
+
+Use `:EnvExpM` and `:EnvLinM` to select mapped candidates in `fit_compare`; the unsuffixed candidates still fit one shared pair of environmental parameters for the entire tree:
+
+```julia
+candidates = [
+    :BMM,
+    ContinuousModelCandidate(name=:global_env, model=:EnvExp, kwargs=(; environment)),
+    ContinuousModelCandidate(name=:mapped_env, model=:EnvExpM, kwargs=(; environment)),
+]
+comparison = fit_compare(mapped, y, candidates)
+```
+
+Compare fits on the same observations with the same observation-error assumptions. The result is conditional on the supplied map.
+
 ## Time shifts
 
 `fit_shift` and `fit_mvshift` test a specified boundary between early and late processes. Models include SR and combinations of BM, OU and EB.

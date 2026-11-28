@@ -5,6 +5,8 @@
         :EB,
         :EnvExp,
         :EnvLin,
+        :EnvExpM,
+        :EnvLinM,
         :BMM,
         :OUM,
         :OUMV,
@@ -31,6 +33,8 @@
     @test Set(keys(mv_registry)) == mv_models
     @test c_registry[:BMM].context_kind == :regime_map
     @test c_registry[:OUMA].context_kind == :edge_segments
+    @test c_registry[:EnvExpM].context_kind == :edge_segments
+    @test c_registry[:EnvLinM].context_kind == :edge_segments
     @test mv_registry[:mvBMM].context_kind == :regime_map
     @test mv_registry[:mvOUM].context_kind == :edge_segments
     @test mv_registry[:mvOUBM].context_kind == :edge_segments

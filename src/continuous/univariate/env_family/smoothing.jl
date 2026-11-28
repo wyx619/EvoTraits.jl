@@ -38,24 +38,35 @@ end
 _env_knots(env) = Float64[]
 _env_knots(env::Union{EnvCurve,SmoothEnvCurve}) = env.time
 
-function _env_smooth_range(env::SmoothEnvCurve, height)
-    candidates = Float64[0.0,height]
-    append!(candidates,filter(t -> 0<t<height,env.time))
-    for i in 1:length(env.time)-1
-        env.time[i] >= height && break
+_env_smooth_range(env::SmoothEnvCurve, height) = _env_smooth_range(env,0.0,height)
+
+function _env_smooth_range(env::SmoothEnvCurve, lo, hi)
+    low,high = minmax(env(lo),env(hi))
+    for i in searchsortedlast(env.time,lo):searchsortedfirst(env.time,hi)-1
+        start = env.time[i]
+        if start > lo
+            low,high = min(low,env.smoothed[i]),max(high,env.smoothed[i])
+        end
         a,b,c = 3env.d[i],2env.c[i],env.b[i]
         roots = if a == 0
-            b == 0 ? Float64[] : [-c/b]
+            b == 0 ? () : (-c/b,)
         else
             disc = b*b-4a*c
-            disc < 0 ? Float64[] : [(-b+sqrt(disc))/(2a),(-b-sqrt(disc))/(2a)]
+            if disc < 0
+                ()
+            else
+                q = -0.5*(b+copysign(sqrt(disc),b))
+                q == 0 ? (0.0,) : (q/a,c/q)
+            end
         end
         for t in roots
-            age = env.time[i]+t
-            env.time[i] < age < min(height,env.time[i+1]) && push!(candidates,age)
+            if max(lo-start,0.0) < t < min(hi,env.time[i+1])-start
+                value = env.smoothed[i]+t*(c+t*(env.c[i]+t*env.d[i]))
+                low,high = min(low,value),max(high,value)
+            end
         end
     end
-    return extrema(env.(candidates))
+    return low,high
 end
 
 # LDL and selected inverse of a symmetric positive definite pentadiagonal matrix.

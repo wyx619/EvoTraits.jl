@@ -1,8 +1,8 @@
 using EvoTraits, Random, DataFrames
 
-function documentation_data()
+function documentation_data(n_tips=24)
     rng = MersenneTwister(173)
-    tree = sim_yule_tree(24; tree_height = 10.0, rng = rng)
+    tree = sim_yule_tree(n_tips; tree_height = 10.0, rng = rng)
     # Synthetic demonstration history.
     node_states = Int32[iseven(v) ? 2 : 1 for v in 1:tree.nnodes]
     node_states[tree.root] = 1

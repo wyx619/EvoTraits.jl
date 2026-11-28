@@ -145,6 +145,7 @@ export diagnose_shift
 export EnvCurve
 export SmoothEnvCurve
 export EnvFitResult
+export EnvMultiRegimeFitResult
 export smooth_env
 export t_env_LL
 export fit_t_env

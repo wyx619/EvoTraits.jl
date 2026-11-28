@@ -44,6 +44,8 @@ selected = comparison.best_fit
 
 Regime-dependent candidates need mapping context even when other candidates do not. The workflow can derive mapped durations from branch segments. Missing required context is an input error.
 
+You can also pass `(tree=tree, simmap=sim)` or the complete result of reading a single SIMMAP as the first argument. See [regime-specific environmental effects](environment_shifts.md#environmental-effects-by-regime) for comparing `:EnvExpM` and `:EnvLinM` with BMM and global environmental models.
+
 For vector inputs use univariate symbols such as `:BM1, :BMM, :OU1, :OUM, :EB`. For matrix inputs use `:mvBM1, :mvBMM, :mvOU1, :mvOUM, :mvOUMVA, :mvOUBM` and other supported multivariate symbols. Matrix dispatch does not rename every symbol automatically.
 
 ## Candidate-specific settings

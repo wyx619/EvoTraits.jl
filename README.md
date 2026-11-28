@@ -11,7 +11,7 @@ EvoTraits brings discrete and continuous phylogenetic comparative methods into a
 - **From discrete histories to continuous evolution.** Fit Mk and corHMM models, sample SIMMAP histories, and use mapped regimes in continuous models while retaining tree and branch correspondence.
 - **Model evolutionary heterogeneity.** Compare BM, EB and OU hypotheses, including regime-specific optima, attraction strengths and diffusion rates in univariate and multivariate analyses.
 - **Explore multivariate adaptation.** Study joint trait evolution and use OU-BM models to assess how evolving predictors relate to adaptive optima.
-- **Test environmental and temporal hypotheses.** Fit environmental rate models and compare evolutionary processes across a specified time boundary.
+- **Test environmental and temporal hypotheses.** Estimate how environmental history affects evolutionary rates, with effects that can differ among mapped regimes, and compare processes across a specified time boundary.
 - **Keep inference traceable.** Examine likelihoods, AIC, convergence and identifiability diagnostics, then reconstruct ancestral nodes and branches for supported models.
 - **Build on Julia's computational ecosystem.** Tree-based likelihood recursions and threaded fitting routines support reproducible analyses without requiring a dense covariance matrix across all observations.
 
