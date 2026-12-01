@@ -39,7 +39,7 @@ include("root_and_oubm_regressions.jl")
     @test size(fixed.theta) == (1, 2)
     @test isfinite(fixed.loglik)
 
-    fit = fit_mvou1(tree, traits; max_iterations = 80, rel_tol = 1e-6)
+    fit = fit_mvou1(tree, traits; rough = 80, rel_tol = 1e-6)
     @test fit.success
     @test fit.model == :mvOU1
     @test fit.ntraits == 2
@@ -92,7 +92,7 @@ end
     missing_fit = fit_mvou1(
         tree,
         missing_traits;
-        max_iterations = 30,
+        rough = 30,
         rel_tol = 1e-6,
     )
     @test missing_fit.success
@@ -135,7 +135,7 @@ end
         2.4 NaN;
         NaN 2.8;
     ]
-    fit = fit_mvou1(tree, traits; max_iterations = 20, rel_tol = 1e-6)
+    fit = fit_mvou1(tree, traits; rough = 20, rel_tol = 1e-6)
     @test fit.success
     @test isfinite(fit.loglik)
 end
@@ -203,7 +203,7 @@ end
         tree,
         traits,
         edge_segments;
-        max_iterations = 20,
+        rough = 20,
         root_mean_mode = :regime,
         root_cov_mode = :random,
     )
@@ -271,7 +271,7 @@ end
     @test size(fixed.theta) == (2, 2)
     @test isfinite(fixed.loglik)
 
-    fit = fit_mvoum(tree, traits, edge_segments; max_iterations = 60, rel_tol = 1e-6)
+    fit = fit_mvoum(tree, traits, edge_segments; rough = 60, rel_tol = 1e-6)
     @test fit.success
     @test fit.model == :mvOUM
     @test fit.ntraits == 2
@@ -295,7 +295,7 @@ end
         root_cov_mode = fit.root_cov_mode,
     )
     precalc = EvoTraits._mvou_precalc(tree, spec; edge_segments = edge_segments)
-    means = EvoTraits._mvou_asr_node_means(tree, fit, bundle, edge_segments, precalc.root_regime)
+    means = EvoTraits._mvou_node_means(tree, bundle, precalc)
     branch_cache = EvoTraits._mvou_branch_cache(precalc, bundle.A, bundle.Sigma)
     theta_matrix = reshape(bundle.theta, fit.ntraits, :)
     @test means[Int(tree.root)] == vec(fit.theta[precalc.root_regime, :])
@@ -330,20 +330,20 @@ end
         edge_segments = edge_segments,
     )
 
-    fit = fit_mvoum(tree, df, simmap; max_iterations = 30, rel_tol = 1e-5)
+    fit = fit_mvoum(tree, df, simmap; rough = 30, rel_tol = 1e-5)
     @test fit.success
     @test fit.trait_names == ["lnH", "lnVD"]
     @test fit.regime_names == ["simple", "scalariform"]
 
-    matrix_fit = fit_mvoum(tree, traits, simmap; trait_names = ["lnH", "lnVD"], max_iterations = 30, rel_tol = 1e-5)
+    matrix_fit = fit_mvoum(tree, traits, simmap; trait_names = ["lnH", "lnVD"], rough = 30, rel_tol = 1e-5)
     @test matrix_fit.success
     @test matrix_fit.trait_names == ["lnH", "lnVD"]
     @test matrix_fit.regime_names == ["simple", "scalariform"]
     @test matrix_fit.loglik ≈ fit.loglik
 
     for fit_fn in (fit_mvoumv, fit_mvouma, fit_mvoumva)
-        from_df = fit_fn(tree, df, simmap; max_iterations = 20, rel_tol = 1e-5)
-        from_matrix = fit_fn(tree, traits, simmap; trait_names = ["lnH", "lnVD"], max_iterations = 20, rel_tol = 1e-5)
+        from_df = fit_fn(tree, df, simmap; rough = 20, rel_tol = 1e-5)
+        from_matrix = fit_fn(tree, traits, simmap; trait_names = ["lnH", "lnVD"], rough = 20, rel_tol = 1e-5)
         @test from_df.trait_names == from_matrix.trait_names == ["lnH", "lnVD"]
         @test from_df.regime_names == from_matrix.regime_names == simmap.state_labels
         @test from_df.loglik ≈ from_matrix.loglik
@@ -589,7 +589,7 @@ end
     @test size(fixed.Sigma) == (2, 2, 2)
     @test size(fixed.theta) == (2, 2)
 
-    fit = fit_mvoumv(tree, traits, edge_segments; max_iterations = 40, rel_tol = 1e-6)
+    fit = fit_mvoumv(tree, traits, edge_segments; rough = 40, rel_tol = 1e-6)
     @test fit.success
     @test fit.model == :mvOUMV
     @test fit.ntraits == 2
@@ -636,8 +636,8 @@ end
         rng = MersenneTwister(435),
     )
 
-    oum_fit = fit_mvoum(tree, traits, edge_segments; max_iterations = 80, rel_tol = 1e-6, root_mean_mode = :regime)
-    oumv_fit = fit_mvoumv(tree, traits, edge_segments; max_iterations = 220, rel_tol = 1e-6)
+    oum_fit = fit_mvoum(tree, traits, edge_segments; rough = 80, rel_tol = 1e-6, root_mean_mode = :regime)
+    oumv_fit = fit_mvoumv(tree, traits, edge_segments; rough = 2000, rel_tol = 1e-6)
     @test oum_fit.success
     @test oumv_fit.success
     @test oumv_fit.converged
@@ -685,7 +685,7 @@ end
     @test size(fixed_ouma.A) == (2, 2, 2)
     @test size(fixed_ouma.Sigma) == (2, 2, 1)
 
-    fit_ouma = fit_mvouma(tree, traits, edge_segments; max_iterations = 40, rel_tol = 1e-6)
+    fit_ouma = fit_mvouma(tree, traits, edge_segments; rough = 40, rel_tol = 1e-6)
     @test fit_ouma.success
     @test fit_ouma.model == :mvOUMA
     @test size(fit_ouma.A) == (2, 2, 2)
@@ -702,7 +702,7 @@ end
     @test size(fixed_oumva.A) == (2, 2, 2)
     @test size(fixed_oumva.Sigma) == (2, 2, 2)
 
-    fit_oumva = fit_mvoumva(tree, traits, edge_segments; max_iterations = 40, rel_tol = 1e-6)
+    fit_oumva = fit_mvoumva(tree, traits, edge_segments; rough = 40, rel_tol = 1e-6)
     @test fit_oumva.success
     @test fit_oumva.model == :mvOUMVA
     @test size(fit_oumva.A) == (2, 2, 2)
@@ -740,7 +740,7 @@ end
         end
     end
 
-    fit = fit_mvoum(tree, traits, edge_segments; max_iterations = 20, rel_tol = 1e-6)
+    fit = fit_mvoum(tree, traits, edge_segments; rough = 20, rel_tol = 1e-6)
     @test fit.success
     @test isfinite(fit.loglik)
 end
@@ -765,7 +765,7 @@ end
     @test !isapprox(fixed.A[1, 2, 1], fixed.A[2, 1, 1]; atol = 1e-10)
     @test isfinite(fixed.loglik)
 
-    fit = fit_mvou1(tree, traits; A_decomp = :schur, max_iterations = 40, rel_tol = 1e-6)
+    fit = fit_mvou1(tree, traits; A_decomp = :schur, rough = 40, rel_tol = 1e-6)
     @test fit.success
     @test fit.A_decomp == :schur
     @test isfinite(fit.loglik)
@@ -795,7 +795,7 @@ end
     @test !isapprox(fixed.A[1, 2, 1], fixed.A[2, 1, 1]; atol = 1e-10)
     @test isfinite(fixed.loglik)
 
-    fit = fit_mvoum(tree, traits, edge_segments; A_decomp = :schur, max_iterations = 40, rel_tol = 1e-6)
+    fit = fit_mvoum(tree, traits, edge_segments; A_decomp = :schur, rough = 40, rel_tol = 1e-6)
     @test fit.success
     @test fit.A_decomp == :schur
     @test isfinite(fit.loglik)
@@ -816,7 +816,7 @@ end
     theta3 = [0.1, -0.2, 0.3]
     X = sim_mvou1(tree, A3, Sigma3, theta3; rng = MersenneTwister(6302))
     @test_throws ArgumentError mvou1_LL(tree, X, A3, Sigma3, theta3; A_decomp = :schur)
-    @test_throws ArgumentError fit_mvou1(tree, X; A_decomp = :schur, max_iterations = 5)
+    @test_throws ArgumentError fit_mvou1(tree, X; A_decomp = :schur, rough = 5)
 end
 
 @testset "decomposable_positive supports asymmetric real-spectrum A for p=4" begin
@@ -945,7 +945,7 @@ end
     @test ouma.success && ouma.A_decomp == :diagonal
     @test oumva.success && oumva.A_decomp == :diagonal
 
-    fit = fit_mvoum(tree, traits, edge_segments; A_decomp = :diagonal, max_iterations = 40, rel_tol = 1e-5)
+    fit = fit_mvoum(tree, traits, edge_segments; A_decomp = :diagonal, rough = 40, rel_tol = 1e-5)
     @test fit.success
     @test fit.A_decomp == :diagonal
     @test fit.nparams == 3 + 6 + 6
@@ -984,9 +984,9 @@ end
     ]
     traits = sim_mvoum(tree, edge_segments, A_ok, Sigma, eachrow(theta) |> collect; rng = MersenneTwister(7002))
 
-    oumv_fit = fit_mvoumv(tree, traits, edge_segments; A_decomp = :diagonal, max_iterations = 20, rel_tol = 1e-5)
-    ouma_fit = fit_mvouma(tree, traits, edge_segments; A_decomp = :diagonal, max_iterations = 20, rel_tol = 1e-5)
-    oumva_fit = fit_mvoumva(tree, traits, edge_segments; A_decomp = :diagonal, max_iterations = 20, rel_tol = 1e-5)
+    oumv_fit = fit_mvoumv(tree, traits, edge_segments; A_decomp = :diagonal, rough = 20, rel_tol = 1e-5)
+    ouma_fit = fit_mvouma(tree, traits, edge_segments; A_decomp = :diagonal, rough = 20, rel_tol = 1e-5)
+    oumva_fit = fit_mvoumva(tree, traits, edge_segments; A_decomp = :diagonal, rough = 20, rel_tol = 1e-5)
 
     for fit in (oumv_fit, ouma_fit, oumva_fit)
         @test fit.success
@@ -1013,7 +1013,7 @@ end
         oubm_data,
         edge_segments;
         A_decomp = :diagonal,
-        max_iterations = 10,
+        rough = 10, polish = 10,
         rel_tol = 1e-5,
     )
     @test oubm_fit.success

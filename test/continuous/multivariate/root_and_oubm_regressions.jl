@@ -270,7 +270,7 @@ end
     data[4:6, 2] .= NaN
     data[7, :] .= NaN
     before = copy(data)
-    fit = fit_mvoubm(tree, data, segments; kY = 1, max_iterations = 500, rel_tol = 1e-6)
+    fit = fit_mvoubm(tree, data, segments; kY = 1, rough = 500, polish = 500, rel_tol = 1e-6)
     @test fit.success
     @test fit.nobs == count(!isnan, data)
     @test isequal(data, before)

@@ -101,8 +101,10 @@ end
 @inline _mvou_mean_ncoefficients(spec::MVOUSpec, p::Integer, nregimes::Integer) =
     p * nregimes
 
+@inline _mvou_is_triangular(decomp::Symbol) = decomp in (:upper, :lower)
+
 @inline function _mvou_A_block_nparams(spec::MVOUSpec, p::Integer)
-    if spec.A_decomp === :cholesky
+    if spec.A_decomp === :cholesky || _mvou_is_triangular(spec.A_decomp)
         return div(p * (p + 1), 2)
     elseif spec.A_decomp === :diagonal
         return Int(p)
@@ -138,6 +140,47 @@ end
     length(pars) == expected ||
         throw(ArgumentError("A_decomp=:diagonal parameter vector must have $expected entries"))
     return Matrix{Float64}(Diagonal(exp.(Float64.(pars))))
+end
+
+function _mvou_validate_triangular_A(A, decomp::Symbol)
+    p = size(A, 1)
+    size(A, 2) == p || throw(ArgumentError("A_decomp=$decomp requires a square A"))
+    (decomp === :upper ? istriu(A) : istril(A)) ||
+        throw(ArgumentError("A_decomp=$decomp requires the corresponding triangular A"))
+    all(isfinite, A) && all(i -> A[i, i] > 0, 1:p) ||
+        throw(ArgumentError("Triangular A must be finite with a positive diagonal"))
+    return nothing
+end
+
+@inline _mvou_triangle_column(decomp, j, p) = decomp === :upper ? (1:(j - 1)) : ((j + 1):p)
+
+function _mvou_pack_triangular_A(A::AbstractMatrix{<:Real}, decomp::Symbol)
+    _mvou_validate_triangular_A(A, decomp)
+    p = size(A, 1)
+    pars = Vector{Float64}(undef, div(p * (p + 1), 2))
+    k = 1
+    for j in 1:p
+        pars[k] = log(Float64(A[j, j]))
+        k += 1
+        for i in _mvou_triangle_column(decomp, j, p)
+            pars[k] = A[i, j]
+            k += 1
+        end
+    end
+    return pars
+end
+
+function _mvou_unpack_triangular_A!(A, pars, k, p, decomp::Symbol)
+    fill!(A, 0.0)
+    @inbounds for j in 1:p
+        A[j, j] = exp(Float64(pars[k]))
+        k += 1
+        for i in _mvou_triangle_column(decomp, j, p)
+            A[i, j] = pars[k]
+            k += 1
+        end
+    end
+    return k
 end
 
 @inline function _mvou_pack_decomposable_positive(
@@ -271,6 +314,8 @@ end
         return _mvou_pack_spd(A)
     elseif spec.A_decomp === :diagonal
         return _mvou_pack_diagonal_A(A)
+    elseif _mvou_is_triangular(spec.A_decomp)
+        return _mvou_pack_triangular_A(A, spec.A_decomp)
     elseif spec.A_decomp === :schur
         return _mvou_pack_schur2(A)
     elseif spec.A_decomp === :decomposable_positive
@@ -284,6 +329,12 @@ end
         return _mvou_unpack_spd(pars, p)
     elseif spec.A_decomp === :diagonal
         return _mvou_unpack_diagonal_A(pars, p)
+    elseif _mvou_is_triangular(spec.A_decomp)
+        expected = _mvou_A_block_nparams(spec, p)
+        length(pars) == expected || throw(ArgumentError("Triangular A block must have $expected entries"))
+        A = zeros(p, p)
+        _mvou_unpack_triangular_A!(A, pars, 1, p, spec.A_decomp)
+        return A
     elseif spec.A_decomp === :schur
         p == 2 || throw(ArgumentError("A_decomp=:schur is currently supported only for p=2"))
         return _mvou_unpack_schur2(pars)
@@ -589,6 +640,8 @@ function _mvou_unpack_cov_params!(
         for r in 1:nregimes
             if spec.A_decomp === :cholesky
                 idx = _mvou_unpack_spd!(@view(bundle.A_regimes[:, :, r]), pars, idx, p, L)
+            elseif _mvou_is_triangular(spec.A_decomp)
+                idx = _mvou_unpack_triangular_A!(@view(bundle.A_regimes[:, :, r]), pars, idx, p, spec.A_decomp)
             else
                 bundle.A_regimes[:, :, r] .= _mvou_unpack_A(spec, pars[idx:(idx + Ablock - 1)], p)
                 idx += Ablock
@@ -598,6 +651,8 @@ function _mvou_unpack_cov_params!(
     else
         if spec.A_decomp === :cholesky
             idx = _mvou_unpack_spd!(bundle.A, pars, idx, p, L)
+        elseif _mvou_is_triangular(spec.A_decomp)
+            idx = _mvou_unpack_triangular_A!(bundle.A, pars, idx, p, spec.A_decomp)
         else
             bundle.A .= _mvou_unpack_A(spec, pars[idx:(idx + Ablock - 1)], p)
             idx += Ablock

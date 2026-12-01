@@ -57,7 +57,7 @@ function mvou1_LL(
 end
 
 """
-    fit_mvou1(tree, trait; kwargs...)
+    fit_mvou1(tree, trait; rough=400, polish=100, kwargs...)
 
 Fit the multivariate single-optimum Ornstein-Uhlenbeck (`mvOU1`) model by
 maximum likelihood.
@@ -65,16 +65,18 @@ maximum likelihood.
 Root options match [`mvou1_LL`](@ref). GLS profiles the optimum;
 the root mean is the same vector. The result records `mean_diagnostics`.
 
-Set `n_starts > 0` to add that many random starting points, each optimised
-independently (in parallel across threads) and combined with the structured
-candidates; `random_seed` makes the random starts reproducible. The default
-`n_starts = 0` keeps the structured multi-start behaviour unchanged.
+With the default `optimization=:L_BFGS`, `rough` is the iteration limit
+and `polish` is unused. With `:SBPLX_L_BFGS`, `rough` limits coarse
+objective evaluations and `polish` limits refinement iterations per start.
+In two-stage mode, `n_starts` adds random starting points;
+`random_seed` makes them reproducible.
 """
 function fit_mvou1(
     tree::CompactTree,
     trait::AbstractMatrix{<:Real};
     optimization::Symbol = :L_BFGS,
-    max_iterations::Integer = 400,
+    rough::Integer = 400,
+    polish::Integer = 100,
     rel_tol::Float64 = 1e-7,
     A_decomp::Symbol = :cholesky,
     root_mean_mode::Symbol = :regime,
@@ -88,7 +90,8 @@ function fit_mvou1(
         trait,
         _mvou_public_spec(:mvOU1; A_decomp, root_mean_mode, root_cov_mode);
         optimization = optimization,
-        max_iterations = max_iterations,
+        rough = rough,
+        polish = polish,
         rel_tol = rel_tol,
         trait_names = trait_names,
         regime_names = ["OU1"],

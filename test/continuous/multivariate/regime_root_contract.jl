@@ -145,7 +145,7 @@ end
 @testset "Matrix root GLS, fixed likelihood, node and branch ASR" begin
     tree, segments, original = _regime_root_fixture()
     for model in (:mvOUMV, :mvOUMA, :mvOUMVA), mode in (:regime,),
-        missing in (false, true), decomposition in (:cholesky, :diagonal, :decomposable_positive)
+        missing in (false, true), decomposition in (:cholesky, :diagonal, :decomposable_positive, :upper, :lower)
         data = copy(original)
         if missing
             data[1, 1] = NaN
@@ -153,12 +153,15 @@ end
             data[3:5, :] .= NaN
         end
         A = decomposition === :diagonal ? [0.7 0.0; 0.0 0.9] :
-            decomposition === :cholesky ? [0.7 0.12; 0.12 0.9] : [0.7 0.25; 0.0 0.9]
+            decomposition === :cholesky ? [0.7 0.12; 0.12 0.9] :
+            decomposition === :upper ? [0.7 0.25; 0.0 0.7] :
+            decomposition === :lower ? [0.7 0.0; -0.25 0.7] : [0.7 0.25; 0.0 0.9]
         Sigma = [0.5 -0.08; -0.08 0.8]
         base = _regime_root_bundle(model, A, Sigma)
         As = isempty(base.A_regimes) ? base.A_regimes : cat(A,
             decomposition === :diagonal ? [1.1 0.0; 0.0 0.5] :
-            decomposition === :cholesky ? [1.1 -0.12; -0.12 0.5] : [1.1 0.0; 0.15 0.5]; dims = 3)
+            decomposition === :cholesky ? [1.1 -0.12; -0.12 0.5] :
+            decomposition === :upper ? [1.1 -0.15; 0.0 0.5] : [1.1 0.0; 0.15 0.5]; dims = 3)
         bundle = EvoTraits.MVOUParameterBundle(theta = base.theta, A = A, Sigma = Sigma,
             A_regimes = As, Sigma_regimes = base.Sigma_regimes)
         spec = EvoTraits._mvou_spec_with_root(model; root_mean_mode = mode, A_decomp = decomposition)
@@ -176,7 +179,7 @@ end
             root_mean_mode = mode, theta0 = prof.theta0, A_decomp = decomposition)
         @test fit.success
         @test isapprox(fit.loglik, prof.loglik; atol = 1e-10)
-        @test fit.nparams == (decomposition === :diagonal ? 2 : decomposition === :cholesky ? 3 : 4) *
+        @test fit.nparams == (decomposition === :diagonal ? 2 : decomposition === :decomposable_positive ? 4 : 3) *
             (model === :mvOUMV ? 1 : 2) + 3 * (model === :mvOUMA ? 1 : 2) + length(coefficients)
         shift = [12.0, -7.0]
         shifted = _regime_root_fixed(model, tree, data .+ shift', segments, bundle, theta .+ shift';
@@ -331,7 +334,7 @@ end
         end
         frame = DataFrame(taxon = tree.tip_labels, first = traits[:, 1], second = traits[:, 2])
         fitter = getfield(EvoTraits, Symbol("fit_", lowercase(string(model))))
-        fit = fitter(tree, frame, simmap; max_iterations = 8, optimization = :L_BFGS)
+        fit = fitter(tree, frame, simmap; rough = 8, optimization = :L_BFGS)
         @test fit.success
         @test fit.root_mean_mode === :regime
         @test fit.mean_diagnostics !== nothing
@@ -419,14 +422,14 @@ end
             end
         end
         if iszero(tip_length) && decomposition === :cholesky
-            fit = fitter(tree, data, segments; optimization = :LN_SBPLX, max_iterations = 4)
+            fit = fitter(tree, data, segments; optimization = :LN_SBPLX, rough = 4)
             @test fit.success
             replay = _regime_root_fixed(model, tree, data, segments, EvoTraits._mvou_asr_bundle(fit), fit.theta)
             @test isapprox(fit.loglik, replay.loglik; atol = 1e-10)
             invalid = copy(data)
             invalid[findfirst(==("b"), tree.tip_labels), 1] = 0.81
             @test_throws ArgumentError _regime_root_fixed(model, tree, invalid, segments, bundle, theta)
-            @test_throws ArgumentError fitter(tree, invalid, segments; max_iterations = 4)
+            @test_throws ArgumentError fitter(tree, invalid, segments; rough = 4)
         end
     end
 end

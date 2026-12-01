@@ -87,12 +87,12 @@ function _workflow_build_registry(multivariate::Bool)
             :mvBMM => _workflow_regime_map_spec((tree, trait; mapped_edge = nothing, edge_segments = nothing, kwargs...) ->
                 fit_mvbmm(tree, trait, _resolve_mapped_edge_context(tree, mapped_edge, edge_segments); kwargs...)),
             :mvEB => _workflow_basic_spec((tree, trait; kwargs...) -> fit_mveb(tree, trait; kwargs...)),
-            :mvOU1 => _workflow_basic_spec((tree, trait; kwargs...) -> fit_mvou1(tree, trait; kwargs...)),
-            :mvOUM => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> fit_mvoum(tree, trait, edge_segments; kwargs...)),
-            :mvOUMV => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> fit_mvoumv(tree, trait, edge_segments; kwargs...)),
-            :mvOUMA => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> fit_mvouma(tree, trait, edge_segments; kwargs...)),
-            :mvOUMVA => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> fit_mvoumva(tree, trait, edge_segments; kwargs...)),
-            :mvOUBM => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> fit_mvoubm(tree, trait, edge_segments; kwargs...)),
+            :mvOU1 => _workflow_basic_spec((tree, trait; kwargs...) -> _workflow_fit_ou(fit_mvou1, tree, trait; kwargs...)),
+            :mvOUM => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> _workflow_fit_ou(fit_mvoum, tree, trait, edge_segments; kwargs...)),
+            :mvOUMV => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> _workflow_fit_ou(fit_mvoumv, tree, trait, edge_segments; kwargs...)),
+            :mvOUMA => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> _workflow_fit_ou(fit_mvouma, tree, trait, edge_segments; kwargs...)),
+            :mvOUMVA => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> _workflow_fit_ou(fit_mvoumva, tree, trait, edge_segments; kwargs...)),
+            :mvOUBM => _workflow_edge_segments_spec((tree, trait; edge_segments, kwargs...) -> _workflow_fit_ou(fit_mvoubm, tree, trait, edge_segments; kwargs...)),
         )
     end
 

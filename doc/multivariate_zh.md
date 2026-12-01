@@ -62,14 +62,29 @@ fit.regime_names
 | --- | --- |
 | `:cholesky` | 对称正定吸引矩阵 |
 | `:diagonal` | 正值对角吸引速率 |
+| `:upper` / `:lower` | 上／下三角吸引矩阵，对角线为正，另一侧严格为零 |
 | `:schur` | 支持的两性状 Schur 参数化 |
 | `:decomposable_positive` | 正实特征谱的可分解一般矩阵 |
 
-对角 `A` 移除了均值耦合，但若 `Sigma` 仍有非对角项，扩散仍然相关。更改单位会改变矩阵元素；标准化有助于改善数值条件，但解释参数时必须交代尺度。
+对角 `A` 移除了均值耦合；三角 `A` 则允许单向耦合。第 `i` 行第 `j` 列对应性状 `j` 对性状 `i` 漂移的影响。以两个性状为例，`:upper` 允许第 2 个性状影响第 1 个，`:lower` 则相反。每个三角矩阵有 `p*(p+1)/2` 个自由参数，不限制 `Sigma` 的非对角项。更改性状单位会改变矩阵元素，解释结果时须交代尺度。
 
-## 不同函数的优化选项并不完全相同
+## 优化预算
 
-`fit_mvoum` 常用控制包括 `optimization=:SBPLX_L_BFGS`、`max_iterations=300`、`polish_iterations=100`、`rel_tol=1e-5`、`n_starts=0`、`random_seed=nothing`。`n_starts` 表示在结构化初始候选之外额外添加的随机候选数，零值表示仅使用结构化候选。各 OU 家族函数暴露的参数不同；例如未在签名提供 `polish_iterations` 的函数不能直接传入它。
+直接调用多变量 OU 拟合函数时，使用 `rough` 和 `polish`，替代原来的 `max_iterations` 和 `polish_iterations`。两阶段模式下，两者分别限制每个起点的 SBPLX 粗搜目标函数评估次数和 L-BFGS 精调迭代步数。
+
+| 模型 | 默认 `rough` | 默认 `polish` |
+| --- | --- | --- |
+| mvOU1 | 400 | 100 |
+| mvOUM | 300 | 100 |
+| mvOUMV / mvOUMA | 500 | 100 |
+| mvOUMVA | 700 | 100 |
+| mvOUBM | 300 | 300 |
+
+使用单阶段优化器时（如 mvOU1 默认的 `:L_BFGS`），`rough` 是该优化器的预算，`polish` 不生效。普通 OU 模型在两阶段模式下可用 `n_starts` 添加随机起点，用 `random_seed` 复现。BM、EB 和时间转换模型仍使用 `max_iterations`。
+
+```julia
+fit = fit_mvoumva(tree, X, sim; A_decomp=:upper, rough=2000, polish=500)
+```
 
 OU1/OUM 的根组合见[单变量指南](continuous_zh.md)。OUMV/OUMA/OUMVA 提供 `:regime + :fixed`。进行受控比较时须保持根设置、参数化与性状尺度一致。
 
@@ -82,13 +97,13 @@ OU1/OUM 的根组合见[单变量指南](continuous_zh.md)。OUMV/OUMA/OUMVA 提
 ```julia
 # 第一列为响应，第二列为 BM 预测性状。
 coupled = fit_mvoubm(tree, X, sim;
-    kY = 1, A_decomp = :diagonal, max_iterations = 300,
+    kY = 1, A_decomp = :diagonal, rough = 300, polish = 300,
     trait_names = ["response", "predictor"])
 coupled.B
 coupled.vX0
 coupled.theta
 ```
 
-该函数有专门的根处理与参数化，不继承普通 OU 的 `root_mean_mode` / `root_cov_mode` 控制。其吸引矩阵选项还包含 `:decomposable_real`、`:upper_triangular`、`:lower_triangular`。
+该函数有专门的根处理与参数化，不继承普通 OU 的 `root_mean_mode` / `root_cov_mode` 控制。其吸引矩阵选项包括 `:decomposable_real` 和 `:upper` / `:lower`；也兼容原来的 `:upper_triangular` / `:lower_triangular` 写法。
 
 参见[可执行多变量示例](examples/04_multivariate.jl)与[拟合诊断](fitting_zh.md)。

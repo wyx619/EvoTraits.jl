@@ -49,13 +49,14 @@ function _mvoubm_initial_candidates(
     end
     vX00, varX = _mvoubm_observed_stats(X)
     SigmaX0 = Matrix{Float64}(Diagonal(varX))
+    A_decomp = _mvoubm_A_decomp(A_decomp)
     A_cands = if A_decomp === :schur
         _mvou_unique_matrix_candidates(_mvou_schur_A_candidates(tree, kY))
     elseif A_decomp === :diagonal
         _mvou_diagonal_A_candidates(tree, kY)
-    elseif A_decomp === :upper_triangular
+    elseif A_decomp === :upper
         [Matrix{Float64}(cholesky(Symmetric(Matrix{Float64}(M))).U) for M in _mvou_A_candidates(tree, kY)]
-    elseif A_decomp === :lower_triangular
+    elseif A_decomp === :lower
         [Matrix{Float64}(cholesky(Symmetric(Matrix{Float64}(M))).L) for M in _mvou_A_candidates(tree, kY)]
     else
         _mvou_A_candidates(tree, kY)
@@ -76,6 +77,13 @@ function _mvoubm_initial_candidates(
     return _mvou_unique_parameter_candidates(candidates)
 end
 
+"""
+    fit_mvoubm(tree, trait, edge_segments; rough=300, polish=300, kwargs...)
+
+Fit the joint OU-response and BM-predictor model. For each selected start,
+`rough` limits SBPLX objective evaluations and `polish` limits L-BFGS
+refinement iterations. The first `kY` trait columns are the OU responses.
+"""
 function fit_mvoubm(
     tree::CompactTree,
     trait::AbstractMatrix{<:Real},
@@ -83,17 +91,20 @@ function fit_mvoubm(
     ;
     kY::Integer = size(trait, 2) - 1,
     optimization::Symbol = :SBPLX_L_BFGS,
-    max_iterations::Integer = 300,
+    rough::Integer = 300,
+    polish::Integer = 300,
     rel_tol::Float64 = 1e-5,
     A_decomp::Symbol = :cholesky,
     trait_names = nothing,
     regime_names = nothing,
 )
+    rough > 0 || throw(ArgumentError("rough must be positive"))
+    polish > 0 || throw(ArgumentError("polish must be positive"))
     data = _validate_multivariate_trait(tree, trait)
     p = size(data, 2)
     kY = Int(kY)
     1 <= kY < p || throw(ArgumentError("kY must satisfy 1 <= kY < number of traits"))
-    A_decomp in (:cholesky, :diagonal, :schur, :decomposable_real, :upper_triangular, :lower_triangular) ||
+    _mvoubm_A_decomp(A_decomp) in (:cholesky, :diagonal, :schur, :decomposable_real, :upper, :lower) ||
         throw(ArgumentError("Unsupported fit_mvoubm A_decomp=$A_decomp"))
     kX = p - kY
     spec = MVOUSpec(
@@ -137,8 +148,8 @@ function fit_mvoubm(
                 _mvou_two_stage_result(
                     obj_i,
                     candidates[i];
-                    rough_iterations = max_iterations,
-                    polish_iterations = max_iterations,
+                    rough_iterations = rough,
+                    polish_iterations = polish,
                     rel_tol = rel_tol,
                     lower_bounds = nothing,
                 )
@@ -150,8 +161,8 @@ function fit_mvoubm(
             _mvou_two_stage_result(
                 objective,
                 candidates[i];
-                rough_iterations = max_iterations,
-                polish_iterations = max_iterations,
+                rough_iterations = rough,
+                polish_iterations = polish,
                 rel_tol = rel_tol,
                 lower_bounds = nothing,
             )

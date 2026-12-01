@@ -62,14 +62,29 @@ fit.regime_names
 | --- | --- |
 | `:cholesky` | Symmetric positive-definite attraction |
 | `:diagonal` | Positive diagonal attraction rates |
+| `:upper` / `:lower` | Upper or lower triangular attraction, with a positive diagonal |
 | `:schur` | Supported two-trait Schur parameterization |
 | `:decomposable_positive` | General decomposable attraction with positive real spectrum |
 
-A diagonal `A` removes mean coupling but leaves correlated diffusion when `Sigma` has off-diagonal entries. Changing units changes matrix entries; standardization may improve numerical conditioning but must be documented when interpreting parameters.
+A diagonal `A` removes mean coupling. A triangular `A` allows directional coupling: entry `A[i,j]` controls how trait `j` contributes to the drift of trait `i`. With two traits, `:upper` permits trait 2 to influence trait 1; `:lower` permits the reverse. Each triangular matrix has `p*(p+1)/2` free parameters and does not constrain `Sigma`. Changing units changes matrix entries; report the trait scale when interpreting them.
 
-## Optimization options differ across functions
+## Optimization budgets
 
-For `fit_mvoum`, commonly used controls include `optimization=:SBPLX_L_BFGS`, `max_iterations=300`, `polish_iterations=100`, `rel_tol=1e-5`, `n_starts=0` and `random_seed=nothing`. Here `n_starts` adds random candidates to structured initial candidates; zero uses structured candidates only. The OU family functions expose different subsets of these controls. For example, do not add `polish_iterations` to a function whose signature omits it.
+Multivariate OU fits use `rough` and `polish` instead of `max_iterations` and `polish_iterations`. In two-stage mode, these limit SBPLX objective evaluations and L-BFGS refinement iterations, respectively, per selected start.
+
+| Model | Default `rough` | Default `polish` |
+| --- | --- | --- |
+| mvOU1 | 400 | 100 |
+| mvOUM | 300 | 100 |
+| mvOUMV / mvOUMA | 500 | 100 |
+| mvOUMVA | 700 | 100 |
+| mvOUBM | 300 | 300 |
+
+With a single-stage optimizer (the mvOU1 default is `:L_BFGS`), `rough` supplies that optimizer's budget and `polish` is unused. For ordinary OU fits, `n_starts` adds random starts in two-stage mode, and `random_seed` makes them reproducible. BM, EB, and time-shift fits still use `max_iterations`.
+
+```julia
+fit = fit_mvoumva(tree, X, sim; A_decomp=:upper, rough=2000, polish=500)
+```
 
 OU1/OUM allow the root combinations in the [univariate guide](continuous.md). OUMV/OUMA/OUMVA expose `:regime + :fixed`. Root choices, parameterization and trait scales must be held constant in a controlled comparison.
 
@@ -82,13 +97,13 @@ In these OU models, zero-length branches identify the same latent trait vector w
 ```julia
 # First column: response; second column: BM predictor.
 coupled = fit_mvoubm(tree, X, sim;
-    kY = 1, A_decomp = :diagonal, max_iterations = 300,
+    kY = 1, A_decomp = :diagonal, rough = 300, polish = 300,
     trait_names = ["response", "predictor"])
 coupled.B
 coupled.vX0
 coupled.theta
 ```
 
-This function has its own root treatment and parameterization; it does not inherit the ordinary OU `root_mean_mode` / `root_cov_mode` controls. Its attraction options also include `:decomposable_real`, `:upper_triangular` and `:lower_triangular`.
+This function has its own root treatment and parameterization; it does not inherit the ordinary OU `root_mean_mode` / `root_cov_mode` controls. Its attraction options include `:decomposable_real` and `:upper` / `:lower`; the older `:upper_triangular` / `:lower_triangular` names are also accepted.
 
 See [the executable multivariate example](examples/04_multivariate.jl) and [fitting diagnostics](fitting.md).

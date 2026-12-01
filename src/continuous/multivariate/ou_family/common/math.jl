@@ -11,6 +11,10 @@ end
         return _mvou_transition_eigen(A)
     elseif A_decomp === :diagonal
         return Diagonal(Float64.(diag(A)))
+    elseif _mvou_is_triangular(A_decomp)
+        _mvou_validate_triangular_A(A, A_decomp)
+        # Orthogonal Schur factors do not require an invertible eigenbasis.
+        return schur(Matrix{Float64}(A))
     elseif A_decomp === :schur || A_decomp === :decomposable_positive
         return schur(Matrix{Float64}(A))
     end
@@ -276,7 +280,8 @@ function _mvou_stationary_covariance(
             S[i, j] = Float64(Sigma[i, j]) / (alpha[i] + alpha[j])
         end
         return (S + S') / 2
-    elseif A_decomp === :schur || A_decomp === :decomposable_positive
+    elseif A_decomp === :schur || A_decomp === :decomposable_positive || _mvou_is_triangular(A_decomp)
+        _mvou_is_triangular(A_decomp) && _mvou_validate_triangular_A(A, A_decomp)
         K = kron(I(p), Matrix{Float64}(A)) + kron(Matrix{Float64}(A), I(p))
         vecS = K \ vec(Matrix{Float64}(Sigma))
         S = reshape(vecS, p, p)
@@ -306,7 +311,7 @@ end
         return _mvou_transition_from_eigen(factor, t)
     elseif A_decomp === :diagonal
         return Diagonal(exp.(-Float64.(diag(factor)) .* Float64(t)))
-    elseif A_decomp === :schur || A_decomp === :decomposable_positive
+    elseif A_decomp === :schur || A_decomp === :decomposable_positive || _mvou_is_triangular(A_decomp)
         return _mvou_transition_from_schur(factor, t)
     end
     throw(ArgumentError("Unsupported multivariate OU A_decomp=$A_decomp"))
@@ -327,7 +332,7 @@ end
             out[i, i] = exp(-Float64(factor[i, i]) * Float64(t))
         end
         return out
-    elseif A_decomp === :schur || A_decomp === :decomposable_positive
+    elseif A_decomp === :schur || A_decomp === :decomposable_positive || _mvou_is_triangular(A_decomp)
         return _mvou_transition_from_schur!(out, factor, t)
     end
     throw(ArgumentError("Unsupported multivariate OU A_decomp=$A_decomp"))
@@ -358,19 +363,24 @@ end
 
 
 
-function _mvou_prepare_diffusion(factor::LinearAlgebra.Eigen, Sigma)
+function _mvou_prepare_diffusion(factor::LinearAlgebra.Eigen, Sigma, decomp)
     return factor.vectors' * Sigma * factor.vectors
 end
 
-_mvou_prepare_diffusion(::Diagonal, Sigma) = Sigma
+_mvou_prepare_diffusion(::Diagonal, Sigma, decomp) = Sigma
 
-function _mvou_prepare_diffusion(factor::LinearAlgebra.Schur, Sigma)
+function _mvou_prepare_diffusion(factor::LinearAlgebra.Schur, Sigma, decomp)
     T, Z = factor.T, factor.Z
     p = size(T, 1)
     scale = maximum(abs, Sigma)
     rotated = Z' * (Sigma / scale) * Z
-    stationary = reshape((kron(I(p), T) + kron(T, I(p))) \ vec(rotated), p, p)
-    return (; stationary = scale * (Z * stationary * Z'),
+    stationary = if _mvou_is_triangular(decomp)
+        nothing
+    else
+        S = reshape((kron(I(p), T) + kron(T, I(p))) \ vec(rotated), p, p)
+        scale * (Z * S * Z')
+    end
+    return (; stationary,
         block = [-T rotated; zeros(p, p) T'], scale, rate = opnorm(T, Inf))
 end
 
@@ -396,11 +406,24 @@ function _mvou_segment_cov!(out, A::Diagonal, Sigma, Phi, t, work, rotated)
 end
 
 function _mvou_segment_cov!(out, factor::LinearAlgebra.Schur, diffusion, Phi, t, work, rotated)
-    if t * diffusion.rate <= 0.5
-        # Van Loan only at short times; its growing block can overflow on long branches.
+    short = t * diffusion.rate <= 0.5
+    if short || diffusion.stationary === nothing
+        # A triangular A can have strong coupling and tiny eigenvalues. Compose
+        # short Van Loan increments to avoid subtracting huge stationary covariances.
+        halvings = if short
+            0
+        else
+            isfinite(t) && isfinite(diffusion.rate) || throw(PosDefException(0))
+            max(0, ceil(Int, log2(t) + log2(diffusion.rate) + 1))
+        end
         p = size(out, 1)
-        E = exp(t * diffusion.block)
-        V = (@view E[1:p, p+1:2p]) * (@view E[1:p, 1:p])'
+        E = exp(ldexp(t, -halvings) * diffusion.block)
+        F = @view E[1:p, 1:p]
+        V = (@view E[1:p, p+1:2p]) * F'
+        for _ in 1:halvings
+            V = V + F * V * F'
+            F = F * F
+        end
         Z = factor.Z
         mul!(out, Z * V, Z', diffusion.scale, 0.0)
     else
@@ -414,7 +437,7 @@ end
 function _mvou_prepare_kernels(As, Sigmas, decomp)
     shared_A, shared_Sigma = length(As) == 1, length(Sigmas) == 1
     factors = [_mvou_transition_factor(A, decomp) for A in As]
-    diffusion = [_mvou_prepare_diffusion(factors[shared_A ? 1 : r], Sigmas[shared_Sigma ? 1 : r])
+    diffusion = [_mvou_prepare_diffusion(factors[shared_A ? 1 : r], Sigmas[shared_Sigma ? 1 : r], decomp)
         for r in 1:max(length(As), length(Sigmas))]
     return (; factors, diffusion, decomp, shared_A, shared_Sigma)
 end
@@ -627,34 +650,10 @@ function _mvou_node_design_matrices(
     root_regime::Integer = 0,
 )
     p = size(A, 1)
-    designs = [zeros(Float64, p, p * nregimes) for _ in 1:tree.nnodes]
-    factor = _mvou_transition_factor(A, A_decomp)
-    transition_cache = Dict{Float64, Matrix{Float64}}(0.0 => Matrix{Float64}(I, p, p))
-    identity = Matrix{Float64}(I, p, p)
-    if root_regime > 0
-        cols = ((root_regime - 1) * p + 1):(root_regime * p)
-        designs[Int(tree.root)][:, cols] .= identity
-    end
-    getPhi(t) = get!(transition_cache, t) do
-        _mvou_transition_from_factor(factor, A_decomp, t)
-    end
-    for node in tree.preorder
-        tree.is_tip[node] && continue
-        for edge in tree.first_child_edge[node]:tree.last_child_edge[node]
-            edge == 0 && continue
-            child = Int(tree.child_of_edge[edge])
-            W = copy(designs[node])
-            for seg in edge_segments[Int(edge)]
-                r = Int(seg.state)
-                Phi = getPhi(seg.length)
-                W = Phi * W
-                cols = ((r - 1) * p + 1):(r * p)
-                W[:, cols] .+= identity - Phi
-            end
-            designs[child] .= W
-        end
-    end
-    return designs
+    q = p * nregimes
+    designs = [zeros(Float64, p, q) for _ in 1:tree.nnodes]
+    return _mvou_node_design_matrices!(designs, zeros(p, q), zeros(p, p),
+        tree, A, edge_segments, nregimes, A_decomp; root_regime)
 end
 
 function _mvou_node_design_matrices!(
@@ -830,34 +829,10 @@ function _mvouma_node_design_matrices(
     root_regime::Integer = 0,
 )
     p = size(A_regimes, 1)
-    designs = [zeros(Float64, p, p * nregimes) for _ in 1:tree.nnodes]
-    factors = [_mvou_transition_factor(A_regimes[:, :, r], A_decomp) for r in 1:nregimes]
-    transition_cache = Dict{Tuple{Int, Float64}, Matrix{Float64}}()
-    identity = Matrix{Float64}(I, p, p)
-    if root_regime > 0
-        cols = ((root_regime - 1) * p + 1):(root_regime * p)
-        designs[Int(tree.root)][:, cols] .= identity
-    end
-    getPhi(r, t) = get!(transition_cache, (r, t)) do
-        _mvou_transition_from_factor(factors[r], A_decomp, t)
-    end
-    for node in tree.preorder
-        tree.is_tip[node] && continue
-        for edge in tree.first_child_edge[node]:tree.last_child_edge[node]
-            edge == 0 && continue
-            child = Int(tree.child_of_edge[edge])
-            W = copy(designs[node])
-            for seg in edge_segments[Int(edge)]
-                r = Int(seg.state)
-                Phi = getPhi(r, seg.length)
-                W = Phi * W
-                cols = ((r - 1) * p + 1):(r * p)
-                W[:, cols] .+= identity - Phi
-            end
-            designs[child] .= W
-        end
-    end
-    return designs
+    q = p * nregimes
+    designs = [zeros(Float64, p, q) for _ in 1:tree.nnodes]
+    return _mvouma_node_design_matrices!(designs, zeros(p, q), zeros(p, p),
+        tree, A_regimes, edge_segments, nregimes, A_decomp; root_regime)
 end
 
 function _mvouma_node_design_matrices!(

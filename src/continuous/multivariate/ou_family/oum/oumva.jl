@@ -75,7 +75,7 @@ function mvoumva_LL(
 end
 
 """
-    fit_mvoumva(tree, trait, edge_segments; kwargs...)
+    fit_mvoumva(tree, trait, edge_segments; rough=700, polish=100, kwargs...)
 
 Fit the multivariate multi-optimum, multi-alpha, multi-variance
 Ornstein-Uhlenbeck (`mvOUMVA`) model with regime-specific `theta`,
@@ -85,6 +85,9 @@ Regime optima are profiled by GLS. Root options are
 `root_mean_mode=:regime` with `root_cov_mode=:fixed`.
 Inspect `mean_diagnostics` for
 identifiability separately from optimizer convergence.
+
+In two-stage mode, `rough` limits coarse objective evaluations and
+`polish` limits L-BFGS refinement iterations per start.
 
 Set `n_starts > 0` to add that many random starting points, each optimised
 independently (in parallel across threads) and combined with the structured
@@ -96,7 +99,8 @@ function fit_mvoumva(
     trait::AbstractMatrix{<:Real},
     edge_segments::Vector{Vector{SimmapSegment}};
     optimization::Symbol = :SBPLX_L_BFGS,
-    max_iterations::Integer = 700,
+    rough::Integer = 700,
+    polish::Integer = 100,
     rel_tol::Float64 = 1e-5,
     A_decomp::Symbol = :cholesky,
     root_mean_mode::Symbol = :regime,
@@ -117,7 +121,8 @@ function fit_mvoumva(
         );
         edge_segments = edge_segments,
         optimization = optimization,
-        max_iterations = max_iterations,
+        rough = rough,
+        polish = polish,
         rel_tol = rel_tol,
         trait_names = trait_names,
         regime_names = regime_names,

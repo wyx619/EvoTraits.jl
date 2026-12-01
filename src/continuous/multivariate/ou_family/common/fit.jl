@@ -67,6 +67,9 @@ function _mvou_bundle_valid_for_objective(bundle::MVOUParameterBundle, spec::MVO
                 _mvou_spd_block_valid(@view(bundle.A_regimes[:, :, r]); mineig = 1e-8, maxeig = 10.0) || return false
             elseif spec.A_decomp === :diagonal
                 _mvou_diagonal_block_valid(@view(bundle.A_regimes[:, :, r]); mineig = 1e-8, maxeig = 10.0) || return false
+            elseif _mvou_is_triangular(spec.A_decomp)
+                A = @view(bundle.A_regimes[:, :, r])
+                all(isfinite, A) && all(i -> 1e-8 < A[i, i] < 10.0, axes(A, 1)) || return false
             elseif spec.A_decomp === :schur
                 _stable_pos_realpart(@view(bundle.A_regimes[:, :, r]); mineig = 1e-8, maxeig = 10.0) || return false
             elseif spec.A_decomp === :decomposable_positive
@@ -80,6 +83,9 @@ function _mvou_bundle_valid_for_objective(bundle::MVOUParameterBundle, spec::MVO
             _mvou_spd_block_valid(bundle.A; mineig = 1e-8, maxeig = 10.0) || return false
         elseif spec.A_decomp === :diagonal
             _mvou_diagonal_block_valid(bundle.A; mineig = 1e-8, maxeig = 10.0) || return false
+        elseif _mvou_is_triangular(spec.A_decomp)
+            A = bundle.A
+            all(isfinite, A) && all(i -> 1e-8 < A[i, i] < 10.0, axes(A, 1)) || return false
         elseif spec.A_decomp === :schur
             _stable_pos_realpart(bundle.A; mineig = 1e-8, maxeig = 10.0) || return false
         elseif spec.A_decomp === :decomposable_positive
@@ -217,7 +223,7 @@ end
 function _mvou_A_diag_parameter_offsets(spec::MVOUSpec, offset::Integer, p::Integer)
     if spec.A_decomp === :cholesky
         return _mvou_spd_diag_parameter_offsets(offset, p)
-    elseif spec.A_decomp === :diagonal
+    elseif spec.A_decomp === :diagonal || _mvou_is_triangular(spec.A_decomp)
         # Diagonal entries are parameterized as log(A[i, i]), so exp()
         # enforces positivity without a finite lower bound.
         return Int[]
@@ -315,6 +321,18 @@ function _mvou_diagonal_A_candidates(tree::CompactTree, p::Integer)
         end
     end
     return _mvou_unique_matrix_candidates(out)
+end
+
+function _mvou_structured_A_candidates(tree, p, decomp)
+    if decomp === :schur
+        return _mvou_unique_matrix_candidates(_mvou_schur_A_candidates(tree, p))
+    elseif decomp === :diagonal
+        return _mvou_diagonal_A_candidates(tree, p)
+    end
+    candidates = _mvou_A_candidates(tree, p)
+    decomp === :upper && return triu.(candidates)
+    decomp === :lower && return tril.(candidates)
+    return candidates
 end
 
 function _mvou_unique_matrix_candidates(
@@ -472,14 +490,7 @@ function _mvou_initial_candidates(
 
     sigma_scales = spec.Sigma_mode === :shared ? (0.5, 1.0, 2.0) : (1.0,)
     candidates = Vector{Vector{Float64}}()
-    A_candidates =
-        if spec.A_decomp === :schur
-            _mvou_unique_matrix_candidates(_mvou_schur_A_candidates(tree, p))
-        elseif spec.A_decomp === :diagonal
-            _mvou_diagonal_A_candidates(tree, p)
-        else
-            _mvou_A_candidates(tree, p)
-        end
+    A_candidates = _mvou_structured_A_candidates(tree, p, spec.A_decomp)
     for A0 in A_candidates, sigma_scale in sigma_scales, theta0 in theta_candidates
         scatter = (A0 * empirical + empirical * A0')
         scatter = (scatter + scatter') / 2
@@ -531,14 +542,7 @@ function _mvou_initial_cov_candidates(
             base_bundle.Sigma,
         ),
     )
-    A_candidates =
-        if spec.A_decomp === :schur
-            _mvou_unique_matrix_candidates(_mvou_schur_A_candidates(tree, p))
-        elseif spec.A_decomp === :diagonal
-            _mvou_diagonal_A_candidates(tree, p)
-        else
-            _mvou_A_candidates(tree, p)
-        end
+    A_candidates = _mvou_structured_A_candidates(tree, p, spec.A_decomp)
     for A0 in A_candidates, empirical_cov in empirical_covs, sigma_scale in sigma_scales
         scatter = (A0 * empirical_cov + empirical_cov * A0')
         scatter = (scatter + scatter') / 2
@@ -590,6 +594,11 @@ function _mvou_random_A(
     eigs = base .* exp.(0.7 .* randn(rng, p))
     if spec.A_decomp === :diagonal
         return Matrix{Float64}(Diagonal(eigs))
+    elseif _mvou_is_triangular(spec.A_decomp)
+        direction = spec.A_decomp === :upper ? triu : tril
+        A = direction(randn(rng, p, p), spec.A_decomp === :upper ? 1 : -1) .* base
+        A[diagind(A)] .= eigs
+        return A
     elseif spec.A_decomp === :schur
         p == 2 || throw(ArgumentError("A_decomp=:schur is currently supported only for p=2"))
         # Unpack applies exp() to the Schur diagonal, so a raw matrix with
@@ -1125,14 +1134,16 @@ function _fit_mvou_recursive(
     spec::MVOUSpec;
     edge_segments::Union{Nothing, Vector{Vector{SimmapSegment}}} = nothing,
     optimization::Symbol = :L_BFGS,
-    max_iterations::Integer = 400,
-    polish_iterations::Integer = 100,
+    rough::Integer = 400,
+    polish::Integer = 100,
     rel_tol::Float64 = 1e-6,
     trait_names = nothing,
     regime_names = nothing,
     n_starts::Integer = 0,
     random_seed = nothing,
 )
+    rough > 0 || throw(ArgumentError("rough must be positive"))
+    polish > 0 || throw(ArgumentError("polish must be positive"))
     data = _validate_multivariate_trait(tree, trait)
     precalc = _mvou_precalc(tree, spec; edge_segments = edge_segments)
     _mvou_validate_exact_observations(tree, data, precalc)
@@ -1164,7 +1175,6 @@ function _fit_mvou_recursive(
         _mvou_parameter_lower_bounds(spec, built.p, precalc.nregimes)
     result =
         if optimization in (:SBPLX_L_BFGS, :LN_SBPLX_L_BFGS, :TWO_STAGE)
-            rough_iterations = Int(max_iterations)
             candidate_indices = _mvou_best_candidate_indices(
                 values,
                 _mvou_multistart_candidate_count(spec.model),
@@ -1176,8 +1186,8 @@ function _fit_mvou_recursive(
                 precalc,
                 candidates,
                 candidate_indices;
-                rough_iterations = rough_iterations,
-                polish_iterations = polish_iterations,
+                rough_iterations = rough,
+                polish_iterations = polish,
                 rel_tol = rel_tol,
                 lower_bounds = lower_bounds,
             )
@@ -1204,8 +1214,8 @@ function _fit_mvou_recursive(
                         precalc,
                         random_candidates,
                         collect(1:length(random_candidates));
-                        rough_iterations = rough_iterations,
-                        polish_iterations = polish_iterations,
+                        rough_iterations = rough,
+                        polish_iterations = polish,
                         rel_tol = rel_tol,
                         lower_bounds = lower_bounds,
                     )
@@ -1218,7 +1228,7 @@ function _fit_mvou_recursive(
                 built.objective,
                 p0;
                 optimization = optimization,
-                max_iterations = max_iterations,
+                max_iterations = rough,
                 rel_tol = rel_tol,
                 lower_bounds = lower_bounds,
             )

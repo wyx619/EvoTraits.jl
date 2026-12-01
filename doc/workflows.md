@@ -62,7 +62,7 @@ comparison = fit_compare(tree, y, candidates;
     edge_segments = sim.edge_segments)
 ```
 
-Candidate keywords override common workflow settings. For univariate OU candidates, the workflow-level `max_iterations` supplies the default `rough` budget; set `rough` and `polish` in candidate keywords for separate control. Names identify outputs and should be unique. Keep a copy of the candidate definitions alongside exported tables.
+Candidate keywords override common workflow settings. For univariate and multivariate OU candidates, the workflow-level `max_iterations` supplies the default `rough` budget; set `rough` and `polish` in candidate keywords for separate control. Names identify outputs and should be unique. Keep a copy of the candidate definitions alongside exported tables.
 
 ## Returned objects and selection
 

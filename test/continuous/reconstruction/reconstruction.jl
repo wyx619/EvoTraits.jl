@@ -71,7 +71,7 @@ end
         0.5 0.1;
         0.1 0.7;
     ]
-    fit_mvoum_res = fit_mvoum(tree, trait_mv, edge_segments; max_iterations = 20, rel_tol = 1e-5)
+    fit_mvoum_res = fit_mvoum(tree, trait_mv, edge_segments; rough = 20, rel_tol = 1e-5)
     fit_mvbmm_res = mvbmm_LL(tree, trait_mv, mapped_edge, [sigma1, sigma2])
     branch_mvoum_kw = estim_branch_for_simmap(tree, trait_mv, fit_mvoum_res; edge_segments = edge_segments)
     branch_mvoum_simmap = estim_branch_for_simmap(tree, trait_mv, fit_mvoum_res, simmap)
@@ -102,7 +102,7 @@ end
     ]
     theta_regimes = [[0.0, 0.2], [0.8, -0.1]]
     trait = sim_mvoum(tree, edge_segments, A, Sigma, theta_regimes; rng = MersenneTwister(511))
-    fit = fit_mvoum(tree, trait, edge_segments; max_iterations = 20, rel_tol = 1e-5)
+    fit = fit_mvoum(tree, trait, edge_segments; rough = 20, rel_tol = 1e-5)
     branch = estim_branch_for_simmap(tree, trait, fit; edge_segments = edge_segments)
     @test branch.success
     @test branch.model == :mvOUM
@@ -416,7 +416,7 @@ end
         0.1 0.7;
     ]
     fit_mvbmm_res = mvbmm_LL(tree, trait_mv, mapped_edge, [sigma1, sigma2])
-    fit_mvoum_res = fit_mvoum(tree, trait_mv, edge_segments; max_iterations = 20, rel_tol = 1e-5)
+    fit_mvoum_res = fit_mvoum(tree, trait_mv, edge_segments; rough = 20, rel_tol = 1e-5)
     asr_mvbmm_kw = estim_node(tree, trait_mv, fit_mvbmm_res; mapped_edge = mapped_edge)
     asr_mvbmm_simmap = estim_node(tree, trait_mv, fit_mvbmm_res, simmap)
     asr_mvoum_kw = estim_node(tree, trait_mv, fit_mvoum_res; edge_segments = edge_segments)
@@ -541,7 +541,7 @@ end
         1.8 1.0;
         2.0 1.3;
     ]
-    fit_mv = fit_mvoum(tree, trait_mv, edge_segments; max_iterations = 20, rel_tol = 1e-5)
+    fit_mv = fit_mvoum(tree, trait_mv, edge_segments; rough = 20, rel_tol = 1e-5)
     branch_mv = estim_branch_for_simmap(tree, trait_mv, fit_mv, simmap)
     tbl_mv = estim_branch_table(tree, branch_mv; map = map)
     tbl_mv_named = estim_branch_table(tree, branch_mv, fit_mv; map = map)

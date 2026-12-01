@@ -73,14 +73,15 @@ end
 @testset "Shared OU root likelihood, GLS and Gaussian ASR" begin
     for p in (1, 2, 3), ou1 in (false, true), mode in (:regime, :stationary),
         covariance_mode in (:fixed, :random), missing in (false, true),
-        asymmetric in (p == 2 ? (false, true) : (false,))
+        decomposition in (p == 2 ? (:cholesky, :decomposable_positive, :upper, :lower) : (:cholesky,))
         tree, segments, data = _shared_root_fixture(p)
         missing && (data[1, 1] = NaN; data[3, :] .= NaN)
         A = Matrix(Diagonal(collect(range(0.45, 1.15; length = p + 1))[1:p])) .+ 0.07
-        if asymmetric
+        if decomposition in (:decomposable_positive, :upper)
             A = [0.45 0.12; 0.0 0.8]
+        elseif decomposition === :lower
+            A = [0.45 0.0; -0.12 0.8]
         end
-        decomposition = asymmetric ? :decomposable_positive : :cholesky
         Sigma = Matrix{Float64}(I, p, p) .* 0.5 .+ 0.06
         oracle = _shared_root_oracle(tree, data, segments, A, Sigma, mode, covariance_mode; ou1)
         spec = EvoTraits._mvou_public_spec(ou1 ? :mvOU1 : :mvOUM;
@@ -98,7 +99,7 @@ end
         ll = -(dot(residual, oracle.factor \ residual) + logdet(oracle.factor) + length(residual) * log(2pi)) / 2
         @test isapprox(fixed.loglik, ll; atol = 2e-9)
         @test isapprox(prof.loglik, ll; atol = 2e-9)
-        @test fixed.nparams == (asymmetric ? p^2 : div(p * (p + 1), 2)) +
+        @test fixed.nparams == (decomposition === :decomposable_positive ? p^2 : div(p * (p + 1), 2)) +
             div(p * (p + 1), 2) + length(coefficients)
         means = oracle.W * coefficients
         conditional = means + oracle.C[:, oracle.observed] * (oracle.factor \ residual)
@@ -196,7 +197,7 @@ end
         ou1 = model === :mvOU1
         fitter = ou1 ? fit_mvou1 : fit_mvoum
         args = ou1 ? (tree, data) : (tree, data, segments)
-        fit = fitter(args...; max_iterations = 30, optimization = :L_BFGS,
+        fit = fitter(args...; rough = 30, optimization = :L_BFGS,
             root_mean_mode = mode, root_cov_mode = cov)
         @test fit.success
         @test fit.mean_diagnostics !== nothing

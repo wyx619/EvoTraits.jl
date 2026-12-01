@@ -15,6 +15,7 @@ include("continuous/multivariate/bm_family.jl")
 include("continuous/multivariate/ou_family.jl")
 include("continuous/multivariate/regime_root_contract.jl")
 include("continuous/multivariate/shared_root_contract.jl")
+include("continuous/multivariate/ou_budgets.jl")
 
 include("discrete/MK/mk.jl")
 include("discrete/corHMM/corhmm.jl")
