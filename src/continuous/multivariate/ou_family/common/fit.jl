@@ -104,6 +104,10 @@ function _mvou_bundle_valid_for_objective(bundle::MVOUParameterBundle, spec::MVO
     return true
 end
 
+@inline _mvou_uses_transition_cache(spec::MVOUSpec) =
+    spec.A_decomp === :schur && _mvou_profiles_fixed_mean(spec) &&
+    spec.model in (:mvOUM, :mvOUMV, :mvOUMA, :mvOUMVA)
+
 function _mvou_build_objective(
     tree::CompactTree,
     trait::AbstractMatrix{<:Real},
@@ -117,9 +121,13 @@ function _mvou_build_objective(
         _mvou_profiles_theta(spec) ?
         _mvou_cov_unpack_workspace(spec, p, precalc.nregimes) :
         nothing
+    transition_caches = _mvou_uses_transition_cache(spec) ?
+        _mvou_transition_caches(precalc, p; shared_A = spec.A_mode === :shared,
+            shared_Sigma = spec.Sigma_mode === :shared) : nothing
     theta_workspace =
         _mvou_profiles_fixed_mean(spec) ?
-        _mvou_fixed_mean_workspace(tree, p, _mvou_mean_ncoefficients(spec, p, precalc.nregimes); nregimes = precalc.nregimes) :
+        _mvou_fixed_mean_workspace(tree, p, _mvou_mean_ncoefficients(spec, p, precalc.nregimes);
+            nregimes = precalc.nregimes, transition_caches) :
         _mvou_profiles_theta(spec) ?
         _mvou_theta_profile_workspace(tree, p, p * precalc.nregimes; nregimes = precalc.nregimes) :
         workspace
@@ -939,6 +947,18 @@ end
     return Threads.nthreads() > 1 && Int(ncandidates) > 16 && spec.model in (:mvOU1, :mvOUM, :mvOUMV, :mvOUMA, :mvOUMVA)
 end
 
+function _mvou_drift_candidate_groups(candidates, nA)
+    a_group = Dict{Vector{Float64},Int}()
+    groups = Vector{Int}[]
+    for (i, candidate) in enumerate(candidates)
+        key = candidate[1:nA]
+        group = get!(a_group, key, length(groups) + 1)
+        group > length(groups) && push!(groups, Int[])
+        push!(groups[group], i)
+    end
+    return groups
+end
+
 function _mvou_candidate_objective_values(
     tree::CompactTree,
     data::AbstractMatrix{<:Real},
@@ -948,7 +968,31 @@ function _mvou_candidate_objective_values(
     built_objective,
 )
     values = Vector{Float64}(undef, length(candidates))
-    if _mvou_parallel_candidate_scoring(spec, length(candidates))
+    parallel = _mvou_parallel_candidate_scoring(spec, length(candidates))
+    if _mvou_uses_transition_cache(spec)
+        nA = _mvou_A_block_nparams(spec, size(data, 2)) *
+            (spec.A_mode === :shared ? 1 : precalc.nregimes)
+        groups = _mvou_drift_candidate_groups(candidates, nA)
+        if parallel && length(groups) > 1
+            nworkers = min(Threads.nthreads(), length(groups))
+            objectives = [_mvou_build_objective(tree, data, spec, precalc).objective for _ in 1:nworkers]
+            next_group = Threads.Atomic{Int}(1)
+            Threads.@threads :dynamic for worker in 1:nworkers
+                objective = objectives[worker]
+                while true
+                    group = Threads.atomic_add!(next_group, 1)
+                    group > length(groups) && break
+                    for i in groups[group]
+                        values[i] = objective(candidates[i])
+                    end
+                end
+            end
+        else
+            for group in groups, i in group
+                values[i] = built_objective(candidates[i])
+            end
+        end
+    elseif parallel
         local_builts = [_mvou_build_objective(tree, data, spec, precalc) for _ in 1:Threads.maxthreadid()]
         Threads.@threads :dynamic for i in eachindex(candidates)
             local_built = local_builts[Threads.threadid()]

@@ -338,6 +338,52 @@ end
     throw(ArgumentError("Unsupported multivariate OU A_decomp=$A_decomp"))
 end
 
+struct MVOUTransitionCache
+    time_index::Dict{Float64,Int}
+    phi::Array{Float64,3}
+    increment::Array{Float64,3}
+    phi_valid::BitVector
+    increment_valid::BitVector
+end
+
+function _mvou_transition_caches(precalc, p; shared_A::Bool, shared_Sigma::Bool)
+    indices = [Dict{Float64,Int}() for _ in 1:(shared_A ? 1 : precalc.nregimes)]
+    if precalc.nregimes == 1 || (shared_A && shared_Sigma)
+        time_index = only(indices)
+        for t in precalc.branch_lengths
+            iszero(t) || get!(() -> length(time_index) + 1, time_index, t)
+        end
+    end
+    for segments in precalc.edge_segments, seg in segments
+        time_index = indices[shared_A ? 1 : Int(seg.state)]
+        iszero(seg.length) || get!(() -> length(time_index) + 1, time_index, seg.length)
+    end
+    return map(indices) do time_index
+        n = length(time_index)
+        MVOUTransitionCache(time_index, Array{Float64}(undef, p, p, n),
+            Array{Float64}(undef, p, p, n), falses(n), falses(n))
+    end
+end
+
+@inline function _mvou_cached_transition!(cache::MVOUTransitionCache, factor, decomp, t, i)
+    phi = @view cache.phi[:, :, i]
+    if !cache.phi_valid[i]
+        _mvou_transition_from_factor!(phi, factor, decomp, t)
+        cache.phi_valid[i] = true
+    end
+    return phi
+end
+
+@inline function _mvou_cached_increment!(cache::MVOUTransitionCache, phi, factor, t, i)
+    increment = @view cache.increment[:, :, i]
+    if !cache.increment_valid[i]
+        copyto!(increment, phi)
+        _mvou_mean_increment!(increment, factor, t)
+        cache.increment_valid[i] = true
+    end
+    return increment
+end
+
 function _mvou_stationary_covariance(eigA, Sigma::AbstractMatrix{<:Real})
     p = length(eigA.values)
     size(Sigma, 1) == size(Sigma, 2) == p || throw(ArgumentError("Sigma dimensions must match A"))
@@ -444,7 +490,8 @@ end
 
 @inline _mvou_regime_factor(kernel, r) = kernel.factors[kernel.shared_A ? 1 : r]
 
-function _mvou_fill_kernels!(Phi, Q, precalc, As, Sigmas; reuse_phi::Bool = false)
+function _mvou_fill_kernels!(Phi, Q, precalc, As, Sigmas; reuse_phi::Bool = false,
+    transition_caches::Union{Nothing,Vector{MVOUTransitionCache}} = nothing)
     p = size(first(As), 1)
     decomp = precalc.A_decomp
     kernel = _mvou_prepare_kernels(As, Sigmas, decomp)
@@ -459,25 +506,41 @@ function _mvou_fill_kernels!(Phi, Q, precalc, As, Sigmas; reuse_phi::Bool = fals
             end
         elseif kernel.shared_A && kernel.shared_Sigma
             factor = kernel.factors[1]
-            reuse_phi || _mvou_transition_from_factor!(P, factor, decomp, t)
+            if !reuse_phi
+                if transition_caches === nothing
+                    _mvou_transition_from_factor!(P, factor, decomp, t)
+                else
+                    cache = transition_caches[1]
+                    copyto!(P, _mvou_cached_transition!(cache, factor, decomp, t, cache.time_index[t]))
+                end
+            end
             _mvou_segment_cov!(C, factor, kernel.diffusion[1], P, t, tmp, rotated)
         else
-            fill!(P, 0.0)
             fill!(C, 0.0)
-            for j in 1:p
-                P[j, j] = 1.0
+            if !reuse_phi
+                fill!(P, 0.0)
+                for j in 1:p
+                    P[j, j] = 1.0
+                end
             end
             for seg in precalc.edge_segments[edge]
                 iszero(seg.length) && continue
                 r = Int(seg.state)
                 factor = _mvou_regime_factor(kernel, r)
-                _mvou_transition_from_factor!(F, factor, decomp, seg.length)
+                if transition_caches === nothing
+                    _mvou_transition_from_factor!(F, factor, decomp, seg.length)
+                else
+                    cache = transition_caches[kernel.shared_A ? 1 : r]
+                    copyto!(F, _mvou_cached_transition!(cache, factor, decomp, seg.length, cache.time_index[seg.length]))
+                end
                 _mvou_segment_cov!(V, factor, kernel.diffusion[r], F, seg.length, tmp, rotated)
                 mul!(tmp, F, C)
                 copyto!(C, V)
                 mul!(C, tmp, F', 1.0, 1.0)
-                mul!(tmp, F, P)
-                copyto!(P, tmp)
+                if !reuse_phi
+                    mul!(tmp, F, P)
+                    copyto!(P, tmp)
+                end
             end
         end
         @inbounds for j in 1:p, i in j+1:p
@@ -569,7 +632,8 @@ function _mvou_normalize_design!(W::AbstractMatrix{Float64})
     return W
 end
 
-function _mvou_mean_designs!(designs, work, transition, tree, bundle, precalc)
+function _mvou_mean_designs!(designs, work, transition, tree, bundle, precalc;
+    transition_caches::Union{Nothing,Vector{MVOUTransitionCache}} = nothing)
     _validate_ou_theta0(precalc.root_mean_mode, bundle.theta0)
     p = size(bundle.A, 1)
     if isempty(precalc.edge_segments)
@@ -584,11 +648,12 @@ function _mvou_mean_designs!(designs, work, transition, tree, bundle, precalc)
     end
     root_regime = precalc.root_mean_mode === :regime ? precalc.root_regime : 0
     if isempty(bundle.A_regimes)
+        transition_cache = transition_caches === nothing ? nothing : only(transition_caches)
         _mvou_node_design_matrices!(designs, work, transition, tree, bundle.A,
-            precalc.edge_segments, precalc.nregimes, precalc.A_decomp; root_regime)
+            precalc.edge_segments, precalc.nregimes, precalc.A_decomp; root_regime, transition_cache)
     else
         _mvouma_node_design_matrices!(designs, work, transition, tree, bundle.A_regimes,
-            precalc.edge_segments, precalc.nregimes, precalc.A_decomp; root_regime)
+            precalc.edge_segments, precalc.nregimes, precalc.A_decomp; root_regime, transition_caches)
     end
     if precalc.root_mean_mode === :stationary
         for node in 1:tree.nnodes
@@ -667,6 +732,7 @@ function _mvou_node_design_matrices!(
     A_decomp::Symbol = :cholesky,
     ;
     root_regime::Integer = 0,
+    transition_cache::Union{Nothing,MVOUTransitionCache} = nothing,
 )
     p = size(A, 1)
     length(designs) == tree.nnodes || throw(ArgumentError("design workspace node count does not match tree"))
@@ -691,20 +757,29 @@ function _mvou_node_design_matrices!(
             for seg in edge_segments[Int(edge)]
                 iszero(seg.length) && continue
                 r = Int(seg.state)
-                _mvou_transition_from_factor!(transition_work, factor, A_decomp, seg.length)
+                i_time = transition_cache === nothing ? 0 : transition_cache.time_index[seg.length]
+                phi = if transition_cache === nothing
+                    _mvou_transition_from_factor!(transition_work, factor, A_decomp, seg.length)
+                else
+                    _mvou_cached_transition!(transition_cache, factor, A_decomp, seg.length, i_time)
+                end
                 @inbounds for col in 1:ncols
                     for i in 1:p
                         acc = 0.0
                         for k in 1:p
-                            acc += transition_work[i, k] * dest[k, col]
+                            acc += phi[i, k] * dest[k, col]
                         end
                         work[i, col] = acc
                     end
                 end
-                _mvou_mean_increment!(transition_work, factor, seg.length)
+                increment = if transition_cache === nothing
+                    _mvou_mean_increment!(transition_work, factor, seg.length)
+                else
+                    _mvou_cached_increment!(transition_cache, phi, factor, seg.length, i_time)
+                end
                 offset = (r - 1) * p
                 @inbounds for jj in 1:p, ii in 1:p
-                    work[ii, offset + jj] += transition_work[ii, jj]
+                    work[ii, offset + jj] += increment[ii, jj]
                 end
                 copyto!(dest, work)
             end
@@ -846,6 +921,7 @@ function _mvouma_node_design_matrices!(
     A_decomp::Symbol = :cholesky,
     ;
     root_regime::Integer = 0,
+    transition_caches::Union{Nothing,Vector{MVOUTransitionCache}} = nothing,
 )
     p = size(A_regimes, 1)
     q = p * Int(nregimes)
@@ -870,12 +946,22 @@ function _mvouma_node_design_matrices!(
             for seg in edge_segments[Int(edge)]
                 iszero(seg.length) && continue
                 r = Int(seg.state)
-                _mvou_transition_from_factor!(transition_work, factors[r], A_decomp, seg.length)
-                mul!(work, transition_work, designs[child])
-                _mvou_mean_increment!(transition_work, factors[r], seg.length)
+                factor = factors[r]
+                increment = if transition_caches === nothing
+                    _mvou_transition_from_factor!(transition_work, factor, A_decomp, seg.length)
+                    mul!(work, transition_work, designs[child])
+                    _mvou_mean_increment!(transition_work, factor, seg.length)
+                else
+                    cache = transition_caches[r]
+                    i_time = cache.time_index[seg.length]
+                    phi = _mvou_cached_transition!(cache, factor, A_decomp, seg.length, i_time)
+                    copyto!(transition_work, phi)
+                    mul!(work, transition_work, designs[child])
+                    _mvou_cached_increment!(cache, phi, factor, seg.length, i_time)
+                end
                 offset = (r - 1) * p
                 @inbounds for j in 1:p, i in 1:p
-                    work[i, offset + j] += transition_work[i, j]
+                    work[i, offset + j] += increment[i, j]
                 end
                 copyto!(designs[child], work)
             end

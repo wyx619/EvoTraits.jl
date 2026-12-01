@@ -34,25 +34,30 @@ mutable struct MVOUFixedMeanWorkspace
     edge_Phi::Array{Float64,3}
     edge_Q::Array{Float64,3}
     whitening::MVOUWhiteningWorkspace
+    transition_caches::Union{Nothing,Vector{MVOUTransitionCache}}
 end
 
-function _mvou_fixed_mean_workspace(tree::CompactTree, p::Integer, q::Integer; nregimes::Integer)
+function _mvou_fixed_mean_workspace(tree::CompactTree, p::Integer, q::Integer;
+    nregimes::Integer, transition_caches = nothing)
     return MVOUFixedMeanWorkspace(
         [zeros(p, q) for _ in 1:tree.nnodes], zeros(p, q), zeros(p, p),
         zeros(p, p), zeros(p, p, nregimes), false,
         zeros(p, p, tree.nedges), zeros(p, p, tree.nedges),
         _mvou_whitening_workspace(tree, p, q),
+        transition_caches,
     )
 end
 
+@inline function _mvou_design_matches(ws::MVOUFixedMeanWorkspace, bundle)
+    return ws.design_valid && isequal(ws.cached_A, bundle.A) &&
+        (isempty(bundle.A_regimes) || isequal(ws.cached_A_regimes, bundle.A_regimes))
+end
+
 function _mvou_fixed_mean_designs!(ws::MVOUFixedMeanWorkspace, tree, bundle, precalc)
-    shared = isempty(bundle.A_regimes)
-    if ws.design_valid && isequal(ws.cached_A, bundle.A) &&
-        (shared || isequal(ws.cached_A_regimes, bundle.A_regimes))
-        return ws.designs
-    end
-    _mvou_mean_designs!(ws.designs, ws.design_work, ws.transition_work, tree, bundle, precalc)
-    if !shared
+    _mvou_design_matches(ws, bundle) && return ws.designs
+    _mvou_mean_designs!(ws.designs, ws.design_work, ws.transition_work, tree, bundle, precalc;
+        transition_caches = ws.transition_caches)
+    if !isempty(bundle.A_regimes)
         copyto!(ws.cached_A_regimes, bundle.A_regimes)
     end
     copyto!(ws.cached_A, bundle.A)
@@ -237,7 +242,22 @@ function _mvou_profile_fixed_mean(tree, data, bundle, precalc, spec,
     p = size(data, 2)
     q = _mvou_mean_ncoefficients(spec, p, precalc.nregimes)
     ws = workspace === nothing ? _mvou_fixed_mean_workspace(tree, p, q; nregimes = precalc.nregimes) : workspace
-    branch = _mvou_fill_kernels!(ws.edge_Phi, ws.edge_Q, precalc, _mvou_kernel_blocks(bundle)...)
+    caches = ws.transition_caches
+    reuse_phi = caches !== nothing && _mvou_design_matches(ws, bundle)
+    if caches !== nothing && !reuse_phi
+        check_regimes = ws.design_valid && !isempty(bundle.A_regimes)
+        for (r, cache) in enumerate(caches)
+            if check_regimes && isequal(view(ws.cached_A_regimes, :, :, r), view(bundle.A_regimes, :, :, r))
+                continue
+            end
+            fill!(cache.phi_valid, false)
+            fill!(cache.increment_valid, false)
+        end
+        # Invalidate the old A before overwriting the kernels, including on failure.
+        ws.design_valid = false
+    end
+    branch = _mvou_fill_kernels!(ws.edge_Phi, ws.edge_Q, precalc, _mvou_kernel_blocks(bundle)...;
+        reuse_phi, transition_caches = caches)
     designs = _mvou_fixed_mean_designs!(ws, tree, bundle, precalc)
     root_cov = _mvou_root_covariance(precalc, bundle)
     white = ws.whitening

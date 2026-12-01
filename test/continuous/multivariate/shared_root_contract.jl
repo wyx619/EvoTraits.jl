@@ -183,6 +183,101 @@ end
     end
 end
 
+@testset "mvOUM Schur transition reuse" begin
+    tree, segments, data = _shared_root_fixture()
+    for (e, t) in enumerate(tree.edge_length)
+        segments[e] = iseven(e) ? [SimmapSegment(state = 2, length = t)] :
+            [SimmapSegment(state = 2, length = 0.5t),
+                SimmapSegment(state = 1, length = 0.0),
+                SimmapSegment(state = 1, length = 0.5t)]
+    end
+    data[1, 1] = NaN
+    A1, A2 = [0.6 0.28; -0.13 0.7], [1.1 0.4; 0.0 0.65]
+    S1, S2 = [0.5 0.06; 0.06 0.8], [0.8 -0.12; -0.12 0.6]
+    for mean in (:regime, :stationary), cov in (:fixed, :random)
+        spec = EvoTraits._mvou_public_spec(:mvOUM;
+            A_decomp = :schur, root_mean_mode = mean, root_cov_mode = cov)
+        precalc = EvoTraits._mvou_precalc(tree, spec; edge_segments = segments)
+        caches = EvoTraits._mvou_transition_caches(precalc, 2; shared_A = true, shared_Sigma = true)
+        cached = EvoTraits._mvou_fixed_mean_workspace(tree, 2, 4; nregimes = 2, transition_caches = caches)
+        uncached = EvoTraits._mvou_fixed_mean_workspace(tree, 2, 4; nregimes = 2)
+        A = copy(A1)
+        for (drift, sigma) in ((A1, S1), (A1, S2), (A2, S2), (A1, S1))
+            copyto!(A, drift)
+            bundle = EvoTraits.MVOUParameterBundle(; A, Sigma = sigma)
+            expected = EvoTraits._mvou_profile_fixed_mean(tree, data, bundle, precalc, spec, uncached)
+            actual = EvoTraits._mvou_profile_fixed_mean(tree, data, bundle, precalc, spec, cached)
+            @test expected.success && actual.success
+            @test actual.loglik ≈ expected.loglik atol = 1e-11 rtol = 0
+            @test actual.theta ≈ expected.theta atol = 1e-11 rtol = 0
+            @test cached.edge_Phi == uncached.edge_Phi
+        end
+    end
+
+    spec = EvoTraits._mvou_public_spec(:mvOUM;
+        A_decomp = :schur, root_mean_mode = :regime, root_cov_mode = :fixed)
+    precalc = EvoTraits._mvou_precalc(tree, spec; edge_segments = segments)
+    built = EvoTraits._mvou_build_objective(tree, data, spec, precalc)
+    candidates = [vcat([0.15 + 0.05 * (i % 3), 0.36, 0.17, -0.23],
+        EvoTraits._mvou_pack_spd((0.2 + 0.05i) .* S1)) for i in 1:24]
+    expected = [built.objective(candidate) for candidate in candidates]
+    actual = EvoTraits._mvou_candidate_objective_values(tree, data, spec, precalc, candidates, built.objective)
+    @test all(isfinite, actual)
+    @test actual == expected
+    @test EvoTraits._mvou_best_candidate_indices(actual, 10) ==
+        EvoTraits._mvou_best_candidate_indices(expected, 10)
+
+    for (model, shared_A, shared_Sigma) in ((:mvOUMV, true, false),
+        (:mvOUMA, false, true), (:mvOUMVA, false, false))
+        @testset "$model" begin
+            spec = EvoTraits._mvou_public_spec(model;
+                A_decomp = :schur, root_mean_mode = :regime, root_cov_mode = :fixed)
+            for nregimes in (1, 2)
+                mapped = nregimes == 2 ? segments :
+                    [[SimmapSegment(state = 1, length = t)] for t in tree.edge_length]
+                precalc = EvoTraits._mvou_precalc(tree, spec; edge_segments = mapped)
+                caches = EvoTraits._mvou_transition_caches(precalc, 2; shared_A, shared_Sigma)
+                cached = EvoTraits._mvou_fixed_mean_workspace(tree, 2, 2nregimes;
+                    nregimes, transition_caches = caches)
+                uncached = EvoTraits._mvou_fixed_mean_workspace(tree, 2, 2nregimes; nregimes)
+                A, Sigma = copy(A1), copy(S1)
+                As = shared_A ? zeros(0, 0, 0) : repeat(A1, 1, 1, nregimes)
+                Ss = shared_Sigma ? zeros(0, 0, 0) : repeat(S1, 1, 1, nregimes)
+                bundle = EvoTraits.MVOUParameterBundle(; A, Sigma, A_regimes = As, Sigma_regimes = Ss)
+                for (drift, sigma) in ((A2, S2), (A2, S1), (A1, S1), (A2, S2))
+                    (shared_A || nregimes == 1) && copyto!(A, drift)
+                    (shared_Sigma || nregimes == 1) && copyto!(Sigma, sigma)
+                    shared_A || copyto!(view(As, :, :, nregimes), drift)
+                    shared_Sigma || copyto!(view(Ss, :, :, nregimes), sigma)
+                    expected = EvoTraits._mvou_profile_fixed_mean(tree, data, bundle, precalc, spec, uncached)
+                    actual = EvoTraits._mvou_profile_fixed_mean(tree, data, bundle, precalc, spec, cached)
+                    @test expected.success && actual.success
+                    @test actual.loglik ≈ expected.loglik atol = 1e-11 rtol = 0
+                    @test actual.theta ≈ expected.theta atol = 1e-11 rtol = 0
+                    @test cached.edge_Phi == uncached.edge_Phi
+                    @test cached.edge_Q == uncached.edge_Q
+                end
+            end
+
+            precalc = EvoTraits._mvou_precalc(tree, spec; edge_segments = segments)
+            built = EvoTraits._mvou_build_objective(tree, data, spec, precalc)
+            candidates = map(1:24) do i
+                A = [0.4 + 0.05 * (i % 3) 0.15; 0.0 0.7]
+                As = shared_A ? A : cat(A2, A; dims = 3)
+                Sigma = (0.2 + 0.05i) .* S1
+                Ss = shared_Sigma ? Sigma : cat(S2, Sigma; dims = 3)
+                EvoTraits._mvou_pack_initial_cov_params(spec, 2, 2, As, Ss)
+            end
+            groups = EvoTraits._mvou_drift_candidate_groups(candidates, shared_A ? 4 : 8)
+            @test length(groups) == 3 && all(==(8), length.(groups))
+            expected = [built.objective(candidate) for candidate in candidates]
+            actual = EvoTraits._mvou_candidate_objective_values(tree, data, spec, precalc, candidates, built.objective)
+            @test all(isfinite, actual)
+            @test actual == expected
+        end
+    end
+end
+
 @testset "Shared OU inputs, fitted likelihood replay and saved results" begin
     tree, segments, data = _shared_root_fixture()
     removed = EvoTraits.OUSpec(model = :OU1, root_mean_mode = :free_theta0, root_cov_mode = :fixed)
