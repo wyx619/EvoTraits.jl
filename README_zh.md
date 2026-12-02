@@ -70,7 +70,7 @@ table = estim_node_table(tree, asr)
 
 ## 计算说明
 
-多起点拟合可以用多线程启动 Julia，例如 `julia -t 8`。EvoTraits 加载时默认将 BLAS 设为单线程，以避免线程过量；如需改变整个 Julia 进程的 BLAS 设置，可在加载后调用 `set_engine_blas_threads!(n)`。解释拟合结果前应检查 `success`、`converged`、边界解和可识别性诊断。模型比较必须使用相同的树、观测和缺失数据规则。
+多起点拟合可以用多线程启动 Julia，例如 `julia -t 8`。EvoTraits 加载时默认将 BLAS 设为单线程，以避免线程过量；如需改变整个 Julia 进程的 BLAS 设置，可在加载后调用 `set_engine_blas_threads!(n)`。[基于 SIMMAP 的双性状 Schur 拟合](doc/multivariate_zh.md#simmap-上的-schur-拟合)会自动复用枝段转移矩阵，减少重复计算。解释拟合结果前应检查 `success`、`converged`、边界解和可识别性诊断。模型比较必须使用相同的树、观测和缺失数据规则。
 
 ## 许可证
 

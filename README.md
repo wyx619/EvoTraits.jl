@@ -70,7 +70,7 @@ Self-contained [example scripts](doc/examples/README.md) cover the principal wor
 
 ## Computational notes
 
-Start Julia with multiple threads for multi-start fitting, for example `julia -t 8`. EvoTraits sets BLAS to one thread when loaded to avoid oversubscription; use `set_engine_blas_threads!(n)` after loading if a different process-wide setting is required. Inspect `success`, `converged`, boundary estimates, and identifiability diagnostics before interpreting a fit. Compare models using the same tree, observations, and missing-data rules.
+Start Julia with multiple threads for multi-start fitting, for example `julia -t 8`. EvoTraits sets BLAS to one thread when loaded to avoid oversubscription; use `set_engine_blas_threads!(n)` after loading if a different process-wide setting is required. For [two-trait Schur fits on a SIMMAP](doc/multivariate.md#schur-fits-on-a-simmap), EvoTraits automatically reuses branch transitions to reduce repeated computation. Inspect `success`, `converged`, boundary estimates, and identifiability diagnostics before interpreting a fit. Compare models using the same tree, observations, and missing-data rules.
 
 ## License
 

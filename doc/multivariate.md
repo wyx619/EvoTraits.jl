@@ -60,13 +60,25 @@ fit.regime_names
 
 | `A_decomp` | Interpretation |
 | --- | --- |
-| `:cholesky` | Symmetric positive-definite attraction |
+| `:cholesky` | Symmetric positive-definite attraction (default) |
 | `:diagonal` | Positive diagonal attraction rates |
 | `:upper` / `:lower` | Upper or lower triangular attraction, with a positive diagonal |
-| `:schur` | Supported two-trait Schur parameterization |
+| `:schur` | Two-trait Schur parameterization allowing asymmetric attraction |
 | `:decomposable_positive` | General decomposable attraction with positive real spectrum |
 
 A diagonal `A` removes mean coupling. A triangular `A` allows directional coupling: entry `A[i,j]` controls how trait `j` contributes to the drift of trait `i`. With two traits, `:upper` permits trait 2 to influence trait 1; `:lower` permits the reverse. Each triangular matrix has `p*(p+1)/2` free parameters and does not constrain `Sigma`. Changing units changes matrix entries; report the trait scale when interpreting them.
+
+### Schur fits on a SIMMAP
+
+For two traits, `:schur` allows the two off-diagonal entries of `A` to differ, with eigenvalues that have positive real parts. Compare it with the default on the same data, tree, SIMMAP, and root settings:
+
+```julia
+symmetric = fit_mvoum(tree, X, sim)
+schur = fit_mvoum(tree, X, sim; A_decomp = :schur)
+aic_table(:symmetric => symmetric, :schur => schur)
+```
+
+`mvOUM`, `mvOUMV`, `mvOUMA`, and `mvOUMVA` automatically reuse transitions for identical segment lengths when `A_decomp = :schur` and the relevant `A` is unchanged. If `A` varies by regime, transitions are cached separately for each regime. Changing only `Sigma` reuses the transitions and mean design but still requires recomputing the diffusion covariance. The cache does not change the candidate pool, optimization budgets, or convergence criteria.
 
 ## Optimization budgets
 
